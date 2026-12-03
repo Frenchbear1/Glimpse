@@ -1,0 +1,754 @@
+//! The main window: capture buttons, recent captures and settings.
+
+use crate::config::{self, Config, Format, Status};
+use crate::ipc::{self, Action};
+use crate::theme::{
+    self, ACCENT, ACCENT_2, BG, BORDER, CARD, CARD_HOVER, DANGER, GOOD, MUTED, PANEL, TEXT,
+};
+use eframe::egui::{
+    self, Align, Align2, Color32, ColorImage, CornerRadius, Frame, Layout, Margin, Pos2, Rect,
+    RichText, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2, ViewportCommand,
+};
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver};
+use std::time::{Duration, Instant, SystemTime};
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Tab {
+    Capture,
+    Recent,
+    Settings,
+}
+
+type ThumbMsg = (usize, ColorImage, (u32, u32));
+
+struct Thumb {
+    path: PathBuf,
+    name: String,
+    when: String,
+    tex: Option<TextureHandle>,
+    dims: Option<(u32, u32)>,
+}
+
+pub struct Home {
+    cfg: Config,
+    saved_json: String,
+    tab: Tab,
+    status: Status,
+    status_checked: Instant,
+    daemon_ok: bool,
+    autostart: bool,
+    delay: u32,
+    thumbs: Vec<Thumb>,
+    thumb_rx: Option<Receiver<ThumbMsg>>,
+    toast: Option<(String, Instant)>,
+}
+
+impl Home {
+    fn new() -> Self {
+        let cfg = config::load();
+        let saved_json = serde_json::to_string(&cfg).unwrap_or_default();
+        Home {
+            cfg,
+            saved_json,
+            tab: Tab::Capture,
+            status: config::load_status(),
+            status_checked: Instant::now(),
+            daemon_ok: ipc::daemon_running(),
+            autostart: crate::platform::autostart_enabled(),
+            delay: 0,
+            thumbs: vec![],
+            thumb_rx: None,
+            toast: None,
+        }
+    }
+
+    fn load_recent(&mut self, ctx: &egui::Context) {
+        let mut files: Vec<(PathBuf, SystemTime)> = std::fs::read_dir(&self.cfg.save_dir)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .filter_map(|e| {
+                        let p = e.path();
+                        let ext = p.extension()?.to_str()?.to_ascii_lowercase();
+                        if !matches!(ext.as_str(), "png" | "jpg" | "jpeg") {
+                            return None;
+                        }
+                        Some((p, e.metadata().ok()?.modified().ok()?))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort_by_key(|f| std::cmp::Reverse(f.1));
+        files.truncate(24);
+        self.thumbs = files
+            .iter()
+            .map(|(p, t)| Thumb {
+                path: p.clone(),
+                name: p
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+                when: chrono::DateTime::<chrono::Local>::from(*t)
+                    .format("%b %e, %H:%M")
+                    .to_string(),
+                tex: None,
+                dims: None,
+            })
+            .collect();
+        let paths: Vec<PathBuf> = files.into_iter().map(|f| f.0).collect();
+        let (tx, rx) = channel();
+        self.thumb_rx = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            for (i, p) in paths.iter().enumerate() {
+                let Ok(img) = image::open(p) else { continue };
+                let img = img.to_rgba8();
+                let dims = img.dimensions();
+                // Tall scrolling captures: show the top of the page.
+                let (w, h) = dims;
+                let max_h = (w as f32 * 0.75) as u32;
+                let img = if h > max_h {
+                    image::imageops::crop_imm(&img, 0, 0, w, max_h.max(1)).to_image()
+                } else {
+                    img
+                };
+                let tw = 360u32;
+                let th = ((img.height() as f32 / img.width() as f32) * tw as f32).max(1.0) as u32;
+                let t = image::imageops::thumbnail(&img, tw, th);
+                let ci = ColorImage::from_rgba_unmultiplied(
+                    [t.width() as usize, t.height() as usize],
+                    t.as_raw(),
+                );
+                if tx.send((i, ci, dims)).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn capture(&mut self, ctx: &egui::Context, a: Action) {
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+        let delay = if self.delay > 0 {
+            self.delay * 1000
+        } else {
+            400
+        };
+        if !ipc::send(a, delay) {
+            self.toast = Some(("Couldn't start the capture service".into(), Instant::now()));
+        }
+    }
+
+    fn header(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+            logo(ui, r);
+            ui.add_space(4.0);
+            ui.vertical(|ui| {
+                ui.add_space(1.0);
+                ui.label(RichText::new("Glimpse").font(theme::bold(22.0)));
+                ui.label(
+                    RichText::new("Windows, regions, screens — and entire scrolling pages.")
+                        .color(MUTED),
+                );
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.daemon_ok {
+                    ui.label(RichText::new("●  Running in the tray").color(GOOD));
+                } else if ui.button("Start tray service").clicked() {
+                    ipc::start_daemon();
+                    self.daemon_ok = ipc::daemon_running();
+                }
+            });
+        });
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            for (t, name) in [
+                (Tab::Capture, "Capture"),
+                (Tab::Recent, "Recent"),
+                (Tab::Settings, "Settings"),
+            ] {
+                let sel = self.tab == t;
+                let txt = RichText::new(name).font(theme::bold(14.5)).color(if sel {
+                    TEXT
+                } else {
+                    MUTED
+                });
+                let resp = ui.add(egui::Button::new(txt).fill(if sel {
+                    CARD
+                } else {
+                    Color32::TRANSPARENT
+                }));
+                if resp.clicked() {
+                    self.tab = t;
+                    if t == Tab::Recent {
+                        self.load_recent(ui.ctx());
+                    }
+                }
+            }
+        });
+        ui.add_space(6.0);
+    }
+
+    fn card(
+        ui: &mut Ui,
+        size: Vec2,
+        title: &str,
+        desc: &str,
+        hotkey: &str,
+        icon: impl FnOnce(&egui::Painter, Rect),
+    ) -> bool {
+        let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+        let hov = resp.hovered();
+        let p = ui.painter();
+        p.rect_filled(rect, 14.0, if hov { CARD_HOVER } else { CARD });
+        p.rect_stroke(
+            rect,
+            14.0,
+            Stroke::new(
+                1.0_f32,
+                if hov {
+                    ACCENT.linear_multiply(0.6)
+                } else {
+                    BORDER
+                },
+            ),
+            StrokeKind::Inside,
+        );
+        let ir = Rect::from_min_size(rect.min + Vec2::new(18.0, 18.0), Vec2::splat(44.0));
+        p.rect_filled(ir, 12.0, ACCENT.linear_multiply(0.18));
+        icon(p, ir.shrink(11.0));
+        p.text(
+            rect.min + Vec2::new(18.0, 78.0),
+            Align2::LEFT_TOP,
+            title,
+            theme::bold(17.0),
+            TEXT,
+        );
+        let galley = p.layout(
+            desc.to_string(),
+            egui::FontId::proportional(13.5),
+            MUTED,
+            rect.width() - 36.0,
+        );
+        p.galley(rect.min + Vec2::new(18.0, 104.0), galley, MUTED);
+        if !hotkey.is_empty() {
+            let g = p.layout_no_wrap(hotkey.to_string(), egui::FontId::proportional(12.5), TEXT);
+            let chip = Rect::from_min_size(
+                Pos2::new(rect.max.x - g.size().x - 34.0, rect.min.y + 18.0),
+                g.size() + Vec2::new(16.0, 8.0),
+            );
+            p.rect_filled(chip, 6.0, BG);
+            p.rect_stroke(chip, 6.0, Stroke::new(1.0_f32, BORDER), StrokeKind::Inside);
+            p.galley(chip.min + Vec2::new(8.0, 4.0), g, TEXT);
+        }
+        if hov {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        resp.clicked()
+    }
+
+    fn capture_tab(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        if !self.status.hotkey_errors.is_empty() {
+            Frame::new()
+                .fill(DANGER.linear_multiply(0.12))
+                .stroke(Stroke::new(1.0_f32, DANGER.linear_multiply(0.5)))
+                .corner_radius(10)
+                .inner_margin(Margin::same(12))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    for e in &self.status.hotkey_errors {
+                        ui.label(RichText::new(format!("⚠  {e}")).color(TEXT));
+                    }
+                    ui.label(
+                        RichText::new(
+                            "Tip: Windows 11 grabs Print Screen for the Snipping Tool. Turn it off in Settings › Accessibility › Keyboard › \
+                             “Use the Print screen key to open screen capture”, or pick different keys in Settings here.",
+                        )
+                        .color(MUTED)
+                        .small(),
+                    );
+                });
+            ui.add_space(10.0);
+        }
+        let gap = 14.0;
+        let w = ((ui.available_width() - gap) / 2.0).floor();
+        let size = Vec2::new(w, 150.0);
+        let cfg = self.cfg.clone();
+        let mut action = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            if Self::card(ui, size, "Window or region", "Hover to pick a window, or drag any area. A magnifier helps you land on the exact pixel.", &cfg.hotkey_smart, icon_region) {
+                action = Some(Action::Smart);
+            }
+            if Self::card(ui, size, "Scrolling capture", "Click inside a page, chat or document — Glimpse scrolls it and stitches the whole thing into one image.", &cfg.hotkey_scroll, icon_scroll) {
+                action = Some(Action::Scroll);
+            }
+        });
+        ui.add_space(gap - 8.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            if Self::card(
+                ui,
+                size,
+                "Full screen",
+                "The whole monitor your mouse is on.",
+                &cfg.hotkey_full,
+                icon_screen,
+            ) {
+                action = Some(Action::Full);
+            }
+            let has_last = cfg.last_region.is_some();
+            let (t, d, hk) = if has_last {
+                (
+                    "Repeat last region",
+                    "Capture the exact same area again — great for before/after shots.",
+                    cfg.hotkey_last.as_str(),
+                )
+            } else {
+                ("All monitors", "Every connected display in one image.", "")
+            };
+            if Self::card(ui, size, t, d, hk, icon_repeat) {
+                action = Some(if has_last {
+                    Action::LastRegion
+                } else {
+                    Action::AllScreens
+                });
+            }
+        });
+        if let Some(a) = action {
+            self.capture(&ctx, a);
+        }
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Delay").color(MUTED));
+            for (v, l) in [(0, "None"), (3, "3 s"), (5, "5 s"), (10, "10 s")] {
+                ui.selectable_value(&mut self.delay, v, l);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Open image…").clicked() {
+                    if let Some(p) = crate::platform::open_dialog(&self.cfg.save_dir) {
+                        ipc::spawn_self(&["--edit", &p.to_string_lossy()]);
+                    }
+                }
+                if ui.button("Screenshots folder").clicked() {
+                    crate::platform::open_folder(&self.cfg.save_dir);
+                }
+            });
+        });
+        ui.add_space(14.0);
+        Frame::new().fill(CARD).corner_radius(12).inner_margin(Margin::same(14)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Good to know").font(theme::bold(14.5)));
+            ui.add_space(2.0);
+            for t in [
+                "In the capture overlay: Space = whole screen · Ctrl+A = every monitor · arrow keys nudge the cursor 1 px (Shift = 10 px) · right-click or Esc cancels.",
+                "Scrolling capture: click inside the part that scrolls. Fixed headers, toolbars and sidebars are detected and left out automatically. Move the mouse or press Esc to stop early.",
+                "The tray icon captures on left-click and has delayed captures and more on right-click.",
+            ] {
+                ui.label(RichText::new(format!("•  {t}")).color(MUTED));
+            }
+        });
+    }
+
+    fn recent_tab(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        if let Some(rx) = &self.thumb_rx {
+            while let Ok((i, ci, dims)) = rx.try_recv() {
+                if let Some(t) = self.thumbs.get_mut(i) {
+                    t.tex = Some(ctx.load_texture(
+                        format!("thumb{i}"),
+                        ci,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                    t.dims = Some(dims);
+                }
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(self.cfg.save_dir.display().to_string()).color(MUTED));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Refresh").clicked() {
+                    self.load_recent(&ctx);
+                }
+                if ui.button("Open folder").clicked() {
+                    crate::platform::open_folder(&self.cfg.save_dir);
+                }
+            });
+        });
+        ui.add_space(6.0);
+        if self.thumbs.is_empty() {
+            ui.add_space(60.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("No captures yet").font(theme::bold(17.0)));
+                ui.label(RichText::new("Saved screenshots will show up here.").color(MUTED));
+            });
+            return;
+        }
+        let cols = 3;
+        let gap = 12.0;
+        let w = ((ui.available_width() - gap * (cols as f32 - 1.0) - 4.0) / cols as f32).floor();
+        let h = w * 0.62 + 44.0;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let mut open: Option<PathBuf> = None;
+                for row in self.thumbs.chunks(cols) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for t in row {
+                            let (rect, resp) =
+                                ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+                            let p = ui.painter();
+                            let hov = resp.hovered();
+                            p.rect_filled(rect, 12.0, if hov { CARD_HOVER } else { CARD });
+                            let img_r = Rect::from_min_size(
+                                rect.min + Vec2::splat(8.0),
+                                Vec2::new(w - 16.0, h - 52.0),
+                            );
+                            p.rect_filled(img_r, 8.0, BG);
+                            if let Some(tex) = &t.tex {
+                                let ts = tex.size_vec2();
+                                let s = (img_r.width() / ts.x).min(img_r.height() / ts.y);
+                                let r = Rect::from_center_size(img_r.center(), ts * s);
+                                p.image(
+                                    tex.id(),
+                                    r,
+                                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                    Color32::WHITE,
+                                );
+                            }
+                            let name = if t.name.len() > 34 {
+                                format!("{}…", &t.name[..33])
+                            } else {
+                                t.name.clone()
+                            };
+                            p.text(
+                                Pos2::new(rect.min.x + 12.0, img_r.max.y + 8.0),
+                                Align2::LEFT_TOP,
+                                name,
+                                egui::FontId::proportional(13.0),
+                                TEXT,
+                            );
+                            let sub = match t.dims {
+                                Some((w, h)) => format!("{} · {w}×{h}", t.when),
+                                None => t.when.clone(),
+                            };
+                            p.text(
+                                Pos2::new(rect.min.x + 12.0, img_r.max.y + 25.0),
+                                Align2::LEFT_TOP,
+                                sub,
+                                egui::FontId::proportional(11.5),
+                                MUTED,
+                            );
+                            if hov {
+                                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if resp.clicked() {
+                                open = Some(t.path.clone());
+                            }
+                            resp.context_menu(|ui| {
+                                if ui.button("Open in editor").clicked() {
+                                    open = Some(t.path.clone());
+                                    ui.close_menu();
+                                }
+                                if ui.button("Show in folder").clicked() {
+                                    crate::platform::show_in_folder(&t.path);
+                                    ui.close_menu();
+                                }
+                                if ui.button("Copy image").clicked() {
+                                    if let Ok(i) = image::open(&t.path) {
+                                        let _ = crate::export::copy_to_clipboard(&i.to_rgba8());
+                                    }
+                                    ui.close_menu();
+                                }
+                            });
+                        }
+                    });
+                    ui.add_space(gap - 8.0);
+                }
+                if let Some(p) = open {
+                    ipc::spawn_self(&["--edit", &p.to_string_lossy()]);
+                }
+            });
+    }
+
+    fn settings_tab(&mut self, ui: &mut Ui) {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            section(ui, "After a capture", |ui| {
+                ui.checkbox(&mut self.cfg.after_editor, "Open it in the editor");
+                ui.checkbox(&mut self.cfg.after_copy, "Copy it to the clipboard");
+                ui.checkbox(&mut self.cfg.after_save, "Save it to the screenshots folder");
+            });
+            section(ui, "Saving", |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Folder");
+                    let mut s = self.cfg.save_dir.display().to_string();
+                    if ui.add(egui::TextEdit::singleline(&mut s).desired_width(360.0)).changed() {
+                        self.cfg.save_dir = PathBuf::from(s);
+                    }
+                    if ui.button("Browse…").clicked() {
+                        if let Some(p) = crate::platform::pick_folder(&self.cfg.save_dir) {
+                            self.cfg.save_dir = p;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Format");
+                    ui.selectable_value(&mut self.cfg.format, Format::Png, "PNG (lossless)");
+                    ui.selectable_value(&mut self.cfg.format, Format::Jpg, "JPEG (smaller)");
+                    if self.cfg.format == Format::Jpg {
+                        ui.add(egui::Slider::new(&mut self.cfg.jpeg_quality, 40..=100).text("quality"));
+                    }
+                });
+            });
+            section(ui, "Hotkeys", |ui| {
+                ui.label(RichText::new("Type a combination like Ctrl+Shift+S, Alt+F1 or PrintScreen. Leave empty to disable.").color(MUTED).small());
+                egui::Grid::new("hk").num_columns(3).spacing([12.0, 8.0]).show(ui, |ui| {
+                    for (label, v) in [
+                        ("Window or region", &mut self.cfg.hotkey_smart),
+                        ("Scrolling capture", &mut self.cfg.hotkey_scroll),
+                        ("Full screen", &mut self.cfg.hotkey_full),
+                        ("Repeat last region", &mut self.cfg.hotkey_last),
+                    ] {
+                        ui.label(label);
+                        ui.add(egui::TextEdit::singleline(v).desired_width(220.0));
+                        if v.trim().is_empty() {
+                            ui.label(RichText::new("off").color(MUTED));
+                        } else {
+                            match crate::hotkey::parse(v) {
+                                Ok(_) => ui.label(RichText::new("✓").color(GOOD)),
+                                Err(e) => ui.label(RichText::new(e).color(DANGER)),
+                            };
+                        }
+                        ui.end_row();
+                    }
+                });
+            });
+            section(ui, "Scrolling capture", |ui| {
+                ui.checkbox(&mut self.cfg.scroll_to_top, "Scroll to the top first");
+                ui.checkbox(&mut self.cfg.scroll_trim, "Keep only the scrolling part (drop fixed headers, toolbars and sidebars)");
+                ui.horizontal(|ui| {
+                    ui.label("Page settle time");
+                    ui.selectable_value(&mut self.cfg.scroll_settle_ms, 60, "Fast");
+                    ui.selectable_value(&mut self.cfg.scroll_settle_ms, 120, "Normal");
+                    ui.selectable_value(&mut self.cfg.scroll_settle_ms, 260, "Careful");
+                    ui.label(RichText::new("(use Careful for pages with lazy-loading images)").color(MUTED).small());
+                });
+                ui.add(egui::Slider::new(&mut self.cfg.scroll_max_height, 5000..=60000).step_by(1000.0).text("max height (px)"));
+            });
+            section(ui, "General", |ui| {
+                ui.checkbox(&mut self.cfg.show_magnifier, "Show the magnifier while selecting");
+                if ui.checkbox(&mut self.autostart, "Start Glimpse with Windows (runs quietly in the tray)").changed() {
+                    crate::platform::set_autostart(self.autostart);
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Reset to defaults").clicked() {
+                        let last = self.cfg.last_region;
+                        self.cfg = Config { last_region: last, ..Config::default() };
+                    }
+                    if ui.button("Quit tray service").clicked() {
+                        ipc::send(Action::Quit, 0);
+                        self.daemon_ok = false;
+                    }
+                });
+            });
+        });
+    }
+
+    fn apply_changes(&mut self) {
+        let j = serde_json::to_string(&self.cfg).unwrap_or_default();
+        if j != self.saved_json {
+            // Keep the last region the daemon may have written meanwhile.
+            let disk = config::load();
+            self.cfg.last_region = disk.last_region.or(self.cfg.last_region);
+            config::save(&self.cfg);
+            self.saved_json = serde_json::to_string(&self.cfg).unwrap_or_default();
+            ipc::reload();
+            self.status_checked = Instant::now() - Duration::from_millis(1700);
+        }
+    }
+}
+
+fn section(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
+    Frame::new()
+        .fill(CARD)
+        .corner_radius(12)
+        .inner_margin(Margin::same(16))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(title).font(theme::bold(15.5)));
+            ui.add_space(4.0);
+            body(ui);
+        });
+    ui.add_space(10.0);
+}
+
+fn logo(ui: &Ui, r: Rect) {
+    let p = ui.painter();
+    p.rect_filled(r, 11.0, ACCENT);
+    p.rect_filled(
+        Rect::from_min_max(r.center(), r.max),
+        CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: 0,
+            se: 11,
+        },
+        ACCENT_2.linear_multiply(0.85),
+    );
+    icon_region(p, r.shrink(10.0));
+}
+
+fn corners(p: &egui::Painter, r: Rect, st: Stroke) {
+    let l = r.width() * 0.32;
+    for (c, dx, dy) in [
+        (r.left_top(), 1.0, 1.0),
+        (r.right_top(), -1.0, 1.0),
+        (r.left_bottom(), 1.0, -1.0),
+        (r.right_bottom(), -1.0, -1.0),
+    ] {
+        p.line_segment([c, c + Vec2::new(l * dx, 0.0)], st);
+        p.line_segment([c, c + Vec2::new(0.0, l * dy)], st);
+    }
+}
+
+fn icon_region(p: &egui::Painter, r: Rect) {
+    corners(p, r, Stroke::new(2.4_f32, Color32::WHITE));
+    p.rect_filled(r.shrink(r.width() * 0.3), 2.0, Color32::WHITE);
+}
+
+fn icon_scroll(p: &egui::Painter, r: Rect) {
+    let st = Stroke::new(2.2_f32, Color32::WHITE);
+    let page = Rect::from_min_max(
+        r.min + Vec2::new(r.width() * 0.15, 0.0),
+        r.max - Vec2::new(r.width() * 0.15, 0.0),
+    );
+    p.rect_stroke(page, 3.0, st, StrokeKind::Middle);
+    for i in 1..4 {
+        let y = page.min.y + page.height() * i as f32 / 4.5;
+        p.line_segment(
+            [
+                Pos2::new(page.min.x + 4.0, y),
+                Pos2::new(page.max.x - 4.0, y),
+            ],
+            Stroke::new(1.6_f32, Color32::WHITE),
+        );
+    }
+    let c = Pos2::new(page.center().x, page.max.y - 4.0);
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            c + Vec2::new(-5.0, -5.0),
+            c + Vec2::new(5.0, -5.0),
+            c + Vec2::new(0.0, 1.0),
+        ],
+        Color32::WHITE,
+        Stroke::NONE,
+    ));
+}
+
+fn icon_screen(p: &egui::Painter, r: Rect) {
+    let st = Stroke::new(2.2_f32, Color32::WHITE);
+    let scr = Rect::from_min_max(r.min, Pos2::new(r.max.x, r.min.y + r.height() * 0.72));
+    p.rect_stroke(scr, 3.0, st, StrokeKind::Middle);
+    p.line_segment(
+        [
+            Pos2::new(r.center().x, scr.max.y),
+            Pos2::new(r.center().x, r.max.y - 1.0),
+        ],
+        st,
+    );
+    p.line_segment(
+        [
+            Pos2::new(r.min.x + 5.0, r.max.y - 1.0),
+            Pos2::new(r.max.x - 5.0, r.max.y - 1.0),
+        ],
+        st,
+    );
+}
+
+fn icon_repeat(p: &egui::Painter, r: Rect) {
+    let st = Stroke::new(2.2_f32, Color32::WHITE);
+    let c = r.center();
+    let rad = r.width() * 0.45;
+    let pts: Vec<Pos2> = (0..=24)
+        .map(|i| {
+            let a = -0.4 + i as f32 / 24.0 * 5.2;
+            c + Vec2::new(a.cos() * rad, a.sin() * rad)
+        })
+        .collect();
+    let end = *pts.last().unwrap();
+    p.add(egui::Shape::line(pts, st));
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            end + Vec2::new(-6.0, -1.0),
+            end + Vec2::new(3.0, -6.0),
+            end + Vec2::new(3.0, 4.0),
+        ],
+        Color32::WHITE,
+        Stroke::NONE,
+    ));
+}
+
+impl eframe::App for Home {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.status_checked.elapsed() > Duration::from_secs(2) {
+            self.status = config::load_status();
+            self.daemon_ok = ipc::daemon_running();
+            self.status_checked = Instant::now();
+            // pick up the last region saved by the daemon
+            let disk = config::load();
+            if disk.last_region != self.cfg.last_region {
+                self.cfg.last_region = disk.last_region;
+                self.saved_json = serde_json::to_string(&self.cfg).unwrap_or_default();
+            }
+        }
+        ctx.request_repaint_after(Duration::from_secs(2));
+        egui::CentralPanel::default()
+            .frame(
+                Frame::new()
+                    .fill(PANEL)
+                    .inner_margin(Margin::symmetric(24, 20)),
+            )
+            .show(ctx, |ui| {
+                self.header(ui);
+                match self.tab {
+                    Tab::Capture => {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| self.capture_tab(ui));
+                    }
+                    Tab::Recent => self.recent_tab(ui),
+                    Tab::Settings => self.settings_tab(ui),
+                }
+                if let Some((m, at)) = &self.toast {
+                    if at.elapsed() < Duration::from_secs(3) {
+                        ui.label(RichText::new(m).color(DANGER));
+                    }
+                }
+            });
+        self.apply_changes();
+    }
+}
+
+pub fn run() {
+    std::thread::spawn(ipc::start_daemon);
+    let opts = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Glimpse")
+            .with_inner_size([880.0, 720.0])
+            .with_min_inner_size([720.0, 560.0])
+            .with_icon(std::sync::Arc::new(crate::icon::egui_icon())),
+        centered: true,
+        ..Default::default()
+    };
+    let _ = eframe::run_native(
+        "Glimpse",
+        opts,
+        Box::new(|cc| {
+            theme::apply(&cc.egui_ctx);
+            Ok(Box::new(Home::new()))
+        }),
+    );
+}

@@ -1,0 +1,110 @@
+use eframe::egui::{
+    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke, Visuals,
+};
+use std::sync::Arc;
+
+pub const ACCENT: Color32 = Color32::from_rgb(0x4F, 0x8C, 0xFF);
+pub const ACCENT_2: Color32 = Color32::from_rgb(0x8B, 0x5C, 0xF6);
+pub const BG: Color32 = Color32::from_rgb(0x15, 0x17, 0x1c);
+pub const PANEL: Color32 = Color32::from_rgb(0x1c, 0x1f, 0x26);
+pub const CARD: Color32 = Color32::from_rgb(0x23, 0x27, 0x30);
+pub const CARD_HOVER: Color32 = Color32::from_rgb(0x2b, 0x30, 0x3b);
+pub const TEXT: Color32 = Color32::from_rgb(0xE8, 0xEA, 0xED);
+pub const MUTED: Color32 = Color32::from_rgb(0x9A, 0xA0, 0xAB);
+pub const BORDER: Color32 = Color32::from_rgb(0x33, 0x38, 0x44);
+pub const DANGER: Color32 = Color32::from_rgb(0xF2, 0x6D, 0x6D);
+pub const GOOD: Color32 = Color32::from_rgb(0x4A, 0xDE, 0x80);
+
+pub fn apply(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+    for (name, path) in [
+        ("segoe", r"C:\Windows\Fonts\segoeui.ttf"),
+        ("segoe-sb", r"C:\Windows\Fonts\seguisb.ttf"),
+        ("segoe-symbol", r"C:\Windows\Fonts\seguisym.ttf"),
+        ("segoe-emoji", r"C:\Windows\Fonts\seguiemj.ttf"),
+    ] {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts
+                .font_data
+                .insert(name.into(), Arc::new(FontData::from_owned(bytes)));
+            let fam = fonts.families.entry(FontFamily::Proportional).or_default();
+            if name == "segoe" {
+                fam.insert(0, name.into());
+            } else if name != "segoe-sb" {
+                fam.push(name.into());
+            }
+        }
+    }
+    if fonts.font_data.contains_key("segoe-sb") {
+        fonts.families.insert(
+            FontFamily::Name("bold".into()),
+            vec!["segoe-sb".into(), "segoe".into()],
+        );
+    } else {
+        let prop = fonts.families[&FontFamily::Proportional].clone();
+        fonts.families.insert(FontFamily::Name("bold".into()), prop);
+    }
+    ctx.set_fonts(fonts);
+
+    let mut v = Visuals::dark();
+    v.panel_fill = PANEL;
+    v.window_fill = PANEL;
+    v.extreme_bg_color = BG;
+    v.faint_bg_color = CARD;
+    v.override_text_color = Some(TEXT);
+    v.selection.bg_fill = ACCENT.linear_multiply(0.55);
+    v.selection.stroke = Stroke::new(1.0_f32, ACCENT);
+    v.hyperlink_color = ACCENT;
+    let r = CornerRadius::same(8);
+    v.widgets.noninteractive.corner_radius = r;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    v.widgets.inactive.corner_radius = r;
+    v.widgets.inactive.bg_fill = CARD;
+    v.widgets.inactive.weak_bg_fill = CARD;
+    v.widgets.inactive.bg_stroke = Stroke::NONE;
+    v.widgets.hovered.corner_radius = r;
+    v.widgets.hovered.bg_fill = CARD_HOVER;
+    v.widgets.hovered.weak_bg_fill = CARD_HOVER;
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    v.widgets.active.corner_radius = r;
+    v.widgets.active.bg_fill = ACCENT.linear_multiply(0.6);
+    v.widgets.active.weak_bg_fill = ACCENT.linear_multiply(0.6);
+    v.widgets.open.corner_radius = r;
+    v.window_corner_radius = CornerRadius::same(12);
+    v.menu_corner_radius = CornerRadius::same(10);
+    ctx.set_visuals(v);
+
+    ctx.style_mut(|s| {
+        s.spacing.item_spacing = egui::vec2(8.0, 8.0);
+        s.spacing.button_padding = egui::vec2(12.0, 6.0);
+        s.spacing.interact_size.y = 30.0;
+        use egui::{FontId, TextStyle};
+        s.text_styles
+            .insert(TextStyle::Body, FontId::proportional(14.5));
+        s.text_styles
+            .insert(TextStyle::Button, FontId::proportional(14.5));
+        s.text_styles
+            .insert(TextStyle::Small, FontId::proportional(12.0));
+        s.text_styles.insert(
+            TextStyle::Heading,
+            FontId::new(22.0, FontFamily::Name("bold".into())),
+        );
+    });
+}
+
+pub fn bold(size: f32) -> egui::FontId {
+    egui::FontId::new(size, FontFamily::Name("bold".into()))
+}
+
+/// A filled accent button.
+pub fn primary_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(
+            egui::RichText::new(text)
+                .color(Color32::WHITE)
+                .font(bold(14.5)),
+        )
+        .fill(ACCENT)
+        .corner_radius(CornerRadius::same(8)),
+    )
+}

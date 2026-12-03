@@ -1,0 +1,45 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --release
+      - name: Build
+        run: cargo build --release
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/glimpse.exe dist/Glimpse.exe
+          Compress-Archive -Path dist/Glimpse.exe -DestinationPath dist/Glimpse-windows-x64.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Glimpse-windows-x64
+          path: dist/Glimpse.exe
+      - name: Publish "latest" release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git tag -f latest
+          git push -f origin latest
+          gh release delete latest --yes || true
+          gh release create latest dist/Glimpse.exe dist/Glimpse-windows-x64.zip \
+            --title "Glimpse (latest build)" \
+            --notes "Automatic build of the newest commit on main ($GITHUB_SHA). Download **Glimpse.exe** and run it — no installer needed." \
+            --latest

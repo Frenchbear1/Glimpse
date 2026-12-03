@@ -1,0 +1,69 @@
+<p align="center"><img src="assets/icon.png" width="96" alt="Glimpse icon"></p>
+
+<h1 align="center">Glimpse</h1>
+<p align="center">A small, fast screenshot tool for Windows, written in Rust.<br>Capture windows, regions, full screens, and <b>whole scrolling pages</b>.</p>
+
+---
+
+## Download
+
+Grab **Glimpse.exe** from the [latest release](../../releases/tag/latest) and run it. There's no installer and nothing else to install.
+On first run it opens the main window and puts an icon in the system tray.
+
+> Windows SmartScreen may warn you because the exe isn't code-signed. Click **More info → Run anyway**.
+
+## What it does
+
+| Capture | Default hotkey | How |
+|---|---|---|
+| **Window or region** | `PrintScreen` | The screen freezes and dims. Hover to highlight a window and click to grab it, or drag any area. A magnifier shows exact pixels and colour codes. |
+| **Scrolling capture** | `Ctrl+PrintScreen` | Click inside the part that scrolls (a web page, chat, PDF, code editor…). Glimpse scrolls it for you and stitches everything into one tall image. |
+| **Full screen** | `Shift+PrintScreen` | The monitor under your mouse. |
+| **Repeat last region** | `Ctrl+Shift+PrintScreen` | The same area as last time, which is handy for before/after shots. |
+
+Also available: all monitors at once, and delayed captures of 3, 5 or 10 s (from the tray menu or the main window). Left-click the tray icon to capture straight away.
+
+### How the scrolling capture works
+- **It finds the scrolling area on its own.** It compares frames to work out which part of the window moves. Fixed headers, browser toolbars, sticky nav bars, sidebars and footers are left out, so they aren't repeated down the image. You can turn this off in Settings to keep the window frame.
+- **The stitching is exact.** Each new frame is lined up with the last one by matching rows of pixels. The scrollbar is ignored because it moves every time. If a page doesn't scroll pixel-perfectly, a fuzzy matcher takes over.
+- **It adapts to the page.** It learns how far one wheel notch scrolls and takes big steps that still overlap safely. Before each grab it waits for smooth scrolling to finish. If it scrolls too far, it backs up and tries again.
+- **It knows when to stop.** It stops at the end of the page, when you press **Esc**, or when you move the mouse. It can scroll to the top first, and it has a height limit you can set.
+- The progress pill shown during capture never appears in your screenshots.
+
+### The editor
+Every capture opens in the editor, which has these tools:
+**arrow, rectangle, ellipse, line, pen, highlighter, text, pixelate/redact, numbered steps, colour picker, crop, trim empty borders.**
+It also has unlimited undo/redo (`Ctrl+Z` / `Ctrl+Y`), `Ctrl+C` to copy, `Ctrl+S` to save, and `Ctrl+Shift+S` for Save as (PNG or JPEG). Zoom with `Ctrl+wheel`, pan with `Space+drag` or the middle mouse button, and hold `Shift` for straight lines and perfect squares.
+Each tool has a single-letter shortcut (`A` arrow, `R` rectangle, `T` text, `B` pixelate, `C` crop…).
+Very tall scrolling captures (30 000 px and more) open instantly because they're shown in tiles.
+
+### In the capture overlay
+`Space` captures the whole screen · `Ctrl+A` captures every monitor · arrow keys move the cursor 1 px (hold `Shift` for 10 px) · `Enter` confirms · right-click or `Esc` cancels.
+
+## Settings
+Open the main window from the tray, then go to **Settings**. There you can:
+- choose what happens after a capture (open the editor, copy, save; any combination)
+- set the save folder and the format
+- change the hotkeys
+- adjust the scrolling-capture behaviour
+- turn the magnifier on or off
+- choose whether Glimpse starts with Windows
+
+> **Print Screen doesn't work?** Windows 11 uses Print Screen for the Snipping Tool by default. To free it up, go to *Settings › Accessibility › Keyboard* and turn off **"Use the Print screen key to open screen capture"**, or choose different keys in Glimpse's settings. Glimpse tells you when a hotkey is taken.
+
+## Command line
+```
+Glimpse.exe                          tray + main window
+Glimpse.exe --daemon                 tray only
+Glimpse.exe --capture smart|scroll|full|all|last [--delay 3]
+Glimpse.exe --edit <image>           open an image in the editor
+```
+
+## Building from source
+Install [Rust](https://rustup.rs), then run:
+```
+cargo build --release
+```
+The exe is written to `target\release\glimpse.exe`. GitHub Actions also builds it on every push to `main` and publishes it as the `latest` release.
+
+**Tech:** pure Win32 (GDI and DWM through the `windows` crate) for the tray, hotkeys, capture overlay and screen grabbing, so these start instantly. The editor and main window use `egui`. Annotations are drawn with `tiny-skia` and `ab_glyph`.
