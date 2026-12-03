@@ -39,6 +39,7 @@ pub struct Home {
     recording: Option<Action>,
     /// combo -> registered by another program?
     taken: std::collections::HashMap<String, bool>,
+    taken_checked: Instant,
     daemon_ok: bool,
     autostart: bool,
     delay: u32,
@@ -58,6 +59,7 @@ impl Home {
             status_checked: Instant::now(),
             recording: None,
             taken: Default::default(),
+            taken_checked: Instant::now(),
             daemon_ok: ipc::daemon_running(),
             autostart: crate::platform::autostart_enabled(),
             delay: 0,
@@ -781,12 +783,26 @@ impl Home {
         if let Some(&t) = self.taken.get(combo) {
             return t;
         }
-        let t = match crate::hotkey::parse(combo) {
-            Ok((m, v)) => crate::platform::hotkey_taken(m, v),
-            Err(_) => false,
-        };
-        self.taken.insert(combo.to_string(), t);
-        t
+        // Check every shortcut in one go, with the tray service's own registrations released
+        // so only *other* apps count.
+        let all: Vec<String> = self
+            .cfg
+            .hotkeys
+            .entries()
+            .iter()
+            .flat_map(|e| e.2.iter().cloned())
+            .filter(|k| !self.taken.contains_key(k))
+            .collect();
+        ipc::hold_hotkeys(true);
+        for k in all {
+            let t = match crate::hotkey::parse(&k) {
+                Ok((m, v)) => crate::platform::hotkey_taken(m, v),
+                Err(_) => false,
+            };
+            self.taken.insert(k, t);
+        }
+        ipc::hold_hotkeys(false);
+        *self.taken.get(combo).unwrap_or(&false)
     }
 
     fn shortcuts_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
@@ -882,7 +898,25 @@ impl Home {
                                 .corner_radius(8)
                                 .inner_margin(Margin::symmetric(10, 5))
                                 .show(ui, |ui| {
-                                    ui.label(RichText::new("Press a key combination…  (Esc cancels)").color(TEXT));
+                                    let m = crate::platform::live_mods();
+                                    let mut held = String::new();
+                                    for (f, n) in [
+                                        (crate::hotkey::MOD_CONTROL, "Ctrl"),
+                                        (crate::hotkey::MOD_ALT, "Alt"),
+                                        (crate::hotkey::MOD_SHIFT, "Shift"),
+                                        (crate::hotkey::MOD_WIN, "Win"),
+                                    ] {
+                                        if m & f != 0 {
+                                            held.push_str(n);
+                                            held.push_str(" + ");
+                                        }
+                                    }
+                                    let t = if held.is_empty() {
+                                        "Press a key combination…  (Esc cancels)".to_string()
+                                    } else {
+                                        format!("{held}…  now press a key")
+                                    };
+                                    ui.label(RichText::new(t).color(TEXT));
                                 });
                             ctx.request_repaint();
                         }
@@ -1171,7 +1205,10 @@ fn icon_repeat(p: &egui::Painter, r: Rect) {
 impl eframe::App for Home {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.status_checked.elapsed() > Duration::from_secs(2) {
-            self.taken.clear();
+            if self.taken_checked.elapsed() > Duration::from_secs(15) {
+                self.taken.clear();
+                self.taken_checked = Instant::now();
+            }
             self.daemon_ok = ipc::daemon_running();
             self.status_checked = Instant::now();
             // pick up the last region saved by the daemon

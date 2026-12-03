@@ -126,9 +126,28 @@ mod imp {
     }
 
     pub fn pause_hotkeys(p: bool) {
+        send_pause(if p { 1 } else { 0 });
+    }
+
+    /// Temporarily drop the tray service's own registrations so a conflict check only sees
+    /// *other* apps. `true` releases, `false` restores.
+    pub fn hold_hotkeys(release: bool) {
+        send_pause(if release { 2 } else { 3 });
+    }
+
+    fn send_pause(code: usize) {
         if let Some(h) = find() {
             unsafe {
-                let _ = PostMessageW(h, WM_APP_PAUSE, WPARAM(p as usize), LPARAM(0));
+                let mut res = 0usize;
+                let _ = SendMessageTimeoutW(
+                    h,
+                    WM_APP_PAUSE,
+                    WPARAM(code),
+                    LPARAM(0),
+                    SMTO_ABORTIFHUNG,
+                    500,
+                    Some(&mut res),
+                );
             }
         }
     }
@@ -146,6 +165,7 @@ mod imp {
     pub fn reload() {}
     pub fn start_daemon() {}
     pub fn pause_hotkeys(_p: bool) {}
+    pub fn hold_hotkeys(_release: bool) {}
 }
 
 #[allow(unused_imports)]

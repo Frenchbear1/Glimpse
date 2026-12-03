@@ -236,3 +236,11 @@ pub fn win_key_down() -> bool {
     #[cfg(not(windows))]
     false
 }
+
+/// Modifier keys held right now while recording a shortcut (MOD_* flags).
+pub fn live_mods() -> u32 {
+    #[cfg(windows)]
+    return crate::win::keys::live_mods();
+    #[cfg(not(windows))]
+    0
+}

@@ -132,6 +132,10 @@ pub fn set_bindings(cfg: &crate::config::Config) {
     }
 }
 
+pub fn is_paused() -> bool {
+    PAUSED.load(Ordering::Relaxed)
+}
+
 pub fn set_paused(p: bool) {
     PAUSED.store(p, Ordering::Relaxed);
 }
@@ -178,7 +182,9 @@ unsafe extern "system" fn rec_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 }
             };
             if let Ok(mut g) = REC_RESULT.lock() {
-                *g = Some(r);
+                if g.is_none() {
+                    *g = Some(r);
+                }
             }
             if mods & (MOD_WIN | MOD_ALT) != 0 {
                 tap_dummy();
@@ -193,9 +199,65 @@ unsafe extern "system" fn rec_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
     CallNextHookEx(None, code, wp, lp)
 }
 
+static POLLING: AtomicBool = AtomicBool::new(false);
+static LIVE_MODS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Modifiers currently held (for showing "Ctrl + Shift + …" while recording).
+pub fn live_mods() -> u32 {
+    LIVE_MODS.load(Ordering::Relaxed)
+}
+
+/// Third, hook-free way to record: poll the keyboard state. Catches keys the window never
+/// gets (Print Screen, Win combos) even if a keyboard hook can't be installed.
+fn start_polling() {
+    POLLING.store(true, Ordering::Relaxed);
+    std::thread::spawn(|| unsafe {
+        let mut was = [false; 256];
+        for (vk, w) in was.iter_mut().enumerate() {
+            *w = (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0;
+        }
+        while POLLING.load(Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(8));
+            let mods = current_mods();
+            LIVE_MODS.store(mods, Ordering::Relaxed);
+            for vk in 0x08u32..0xFF {
+                if is_modifier(vk) || matches!(vk, 0x01..=0x06) {
+                    continue;
+                }
+                let st = GetAsyncKeyState(vk as i32) as u16;
+                let down = st & 0x8000 != 0;
+                let pressed = down && !was[vk as usize];
+                was[vk as usize] = down;
+                if !pressed {
+                    continue;
+                }
+                let r = if vk == 0x1B && mods == 0 {
+                    Some(Recorded::Cancelled)
+                } else {
+                    crate::hotkey::format(mods, vk).map(Recorded::Combo)
+                };
+                if let Some(r) = r {
+                    if let Ok(mut g) = REC_RESULT.lock() {
+                        if g.is_none() {
+                            *g = Some(r);
+                        }
+                    }
+                    if let Some(ctx) = REC_CTX.lock().ok().and_then(|c| c.clone()) {
+                        ctx.request_repaint();
+                    }
+                    POLLING.store(false, Ordering::Relaxed);
+                    break;
+                }
+            }
+        }
+        LIVE_MODS.store(0, Ordering::Relaxed);
+    });
+}
+
 /// Starts listening for the next key combination (Esc cancels). Poll with [`take_recorded`].
 pub fn start_recording(ctx: &eframe::egui::Context) {
     stop_recording();
+    start_polling();
     if let Ok(mut c) = REC_CTX.lock() {
         *c = Some(ctx.clone());
     }
@@ -224,6 +286,7 @@ pub fn start_recording(ctx: &eframe::egui::Context) {
 }
 
 pub fn stop_recording() {
+    POLLING.store(false, Ordering::Relaxed);
     if let Some(tid) = REC_THREAD.lock().ok().and_then(|t| *t) {
         unsafe {
             let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));

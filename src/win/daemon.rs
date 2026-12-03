@@ -16,6 +16,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -75,6 +76,48 @@ fn add_tray(hwnd: HWND, icon: HICON) {
         let nid = tray_data(hwnd, icon);
         let _ = Shell_NotifyIconW(NIM_ADD, &nid);
     }
+}
+
+thread_local! {
+    static BACKUP: RefCell<Vec<(i32, Action)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn unregister_backup(hwnd: HWND) {
+    BACKUP.with(|b| {
+        for (id, _) in b.borrow_mut().drain(..) {
+            unsafe {
+                let _ = UnregisterHotKey(hwnd, id);
+            }
+        }
+    });
+}
+
+/// Also registers every shortcut the classic way. If the keyboard hook works it swallows the
+/// key first and these never fire; if the hook can't run on this PC, they take over.
+fn register_backup(hwnd: HWND, cfg: &Config) {
+    unregister_backup(hwnd);
+    let mut list = Vec::new();
+    let mut id = 0x100;
+    for (a, _, keys) in cfg.hotkeys.entries() {
+        for k in keys {
+            if let Ok((m, vk)) = crate::hotkey::parse(k) {
+                let ok = unsafe {
+                    RegisterHotKey(
+                        hwnd,
+                        id,
+                        windows::Win32::UI::Input::KeyboardAndMouse::HOT_KEY_MODIFIERS(m | 0x4000),
+                        vk,
+                    )
+                    .is_ok()
+                };
+                if ok {
+                    list.push((id, a));
+                }
+                id += 1;
+            }
+        }
+    }
+    BACKUP.with(|b| *b.borrow_mut() = list);
 }
 
 fn show_menu(hwnd: HWND) {
@@ -189,7 +232,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     }
     match msg {
         WM_HOTKEY => {
-            let _ = PostMessageW(hwnd, WM_APP_ACTION, WPARAM(wp.0), LPARAM(0));
+            // Backup path: only reached if the keyboard hook didn't already handle the key.
+            let a = BACKUP.with(|b| {
+                b.borrow()
+                    .iter()
+                    .find(|(id, _)| *id as usize == wp.0)
+                    .map(|x| x.1)
+            });
+            if let (Some(a), false) = (a, super::keys::is_paused()) {
+                let _ = PostMessageW(hwnd, WM_APP_ACTION, WPARAM(a as usize), LPARAM(0));
+            }
             LRESULT(0)
         }
         WM_TRAY => {
@@ -209,11 +261,25 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_APP_RELOAD => {
-            super::keys::set_bindings(&config::load());
+            let cfg = config::load();
+            super::keys::set_bindings(&cfg);
+            register_backup(hwnd, &cfg);
             LRESULT(0)
         }
         WM_APP_PAUSE => {
-            super::keys::set_paused(wp.0 != 0);
+            // 1 = recording a shortcut (pause), 0 = resume,
+            // 2 = briefly release registrations (settings checks for conflicts), 3 = restore.
+            match wp.0 {
+                1 => {
+                    super::keys::set_paused(true);
+                    unregister_backup(hwnd);
+                }
+                2 => unregister_backup(hwnd),
+                _ => {
+                    super::keys::set_paused(false);
+                    register_backup(hwnd, &config::load());
+                }
+            }
             LRESULT(0)
         }
         WM_DESTROY => {
@@ -268,8 +334,10 @@ pub fn run() {
         add_tray(hwnd, icon);
         super::notify::register();
         super::bar::init(hwnd);
-        super::keys::set_bindings(&config::load());
+        let cfg0 = config::load();
+        super::keys::set_bindings(&cfg0);
         super::keys::start(hwnd);
+        register_backup(hwnd, &cfg0);
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {

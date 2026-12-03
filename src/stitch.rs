@@ -63,44 +63,60 @@ fn pdiff(a: &[u8], b: &[u8]) -> i32 {
         + (a[2] as i32 - b[2] as i32).abs()
 }
 
-/// Bounding box of pixels that differ noticeably between two same-sized frames.
-pub fn diff_bbox(a: &RgbaImage, b: &RgbaImage) -> Option<Area> {
+/// The part of the frame that really changed between two frames.
+///
+/// Rather than a raw bounding box (which a blinking cursor, a playing-song animation or a
+/// progress bar would blow up to the whole window), this keeps only rows and columns where a
+/// meaningful number of pixels changed, and takes the biggest connected block of them.
+pub fn diff_area(a: &RgbaImage, b: &RgbaImage) -> Option<Area> {
     let (w, h) = a.dimensions();
-    let mut bb: Option<Area> = None;
+    let mut rows = vec![0u32; h as usize];
+    let mut cols = vec![0u32; w as usize];
     for y in 0..h {
         let ra = row(a, y, 0, w);
         let rb = row(b, y, 0, w);
         if ra == rb {
             continue;
         }
-        let mut first = None;
-        let mut last = 0;
         for x in 0..w as usize {
             if pdiff(&ra[x * 4..x * 4 + 4], &rb[x * 4..x * 4 + 4]) > PIXEL_DIFF {
-                if first.is_none() {
-                    first = Some(x as u32);
-                }
-                last = x as u32;
+                rows[y as usize] += 1;
+                cols[x] += 1;
             }
         }
-        if let Some(f) = first {
-            bb = Some(match bb {
-                None => Area {
-                    x0: f,
-                    x1: last + 1,
-                    y0: y,
-                    y1: y + 1,
-                },
-                Some(o) => Area {
-                    x0: o.x0.min(f),
-                    x1: o.x1.max(last + 1),
-                    y0: o.y0,
-                    y1: y + 1,
-                },
-            });
+    }
+    // Blank lines / margins inside the page don't change either, so allow generous gaps.
+    let (y0, y1) = best_run(&rows, (w / 60).max(3), (h as usize / 6).max(24))?;
+    let (x0, x1) = best_run(&cols, (h / 50).max(3), (w as usize / 10).max(24))?;
+    Some(Area { x0, x1, y0, y1 })
+}
+
+/// Largest block (by total count) of entries >= `min`, allowing gaps up to `gap` long.
+fn best_run(v: &[u32], min: u32, gap: usize) -> Option<(u32, u32)> {
+    let mut best: Option<(usize, usize, u64)> = None;
+    let mut cur: Option<(usize, usize, u64)> = None;
+    for (i, &c) in v.iter().enumerate() {
+        if c < min {
+            continue;
+        }
+        cur = match cur {
+            Some((s, e, t)) if i - e <= gap + 1 => Some((s, i, t + c as u64)),
+            _ => {
+                if let Some(c0) = cur {
+                    if best.is_none_or(|b| c0.2 > b.2) {
+                        best = Some(c0);
+                    }
+                }
+                Some((i, i, c as u64))
+            }
+        };
+    }
+    if let Some(c0) = cur {
+        if best.is_none_or(|b| c0.2 > b.2) {
+            best = Some(c0);
         }
     }
-    bb
+    best.map(|(s, e, _)| (s as u32, e as u32 + 1))
 }
 
 fn flat_row(img: &RgbaImage, y: u32, x0: u32, x1: u32) -> Option<[u8; 4]> {
@@ -173,27 +189,28 @@ struct RowSig {
     flat: bool,
 }
 
-const FEAT_BUCKETS: usize = 16;
+const EDGE_BUCKETS: usize = 32;
 
 struct Sigs {
     rows: Vec<RowSig>,
-    /// Coarse luminance profile per row (for the fuzzy matcher).
-    feats: Vec<[u32; FEAT_BUCKETS]>,
-    bucket_px: u32,
+    /// Horizontal edge energy per column bucket. Edges (text, icons, borders) move with the
+    /// content, while smooth backgrounds, gradients and noise don't produce any, so this
+    /// still lines up pages drawn over a fixed gradient or with slight rendering noise.
+    edges: Vec<[u16; EDGE_BUCKETS]>,
 }
 
 fn signatures(img: &RgbaImage, a: &Area, x1: u32) -> Sigs {
-    let x1 = x1.max(a.x0 + 1);
+    let x1 = x1.max(a.x0 + 2);
     let n = (x1 - a.x0) as usize;
-    let bucket_px = (n / FEAT_BUCKETS).max(1);
     let mut rows = Vec::with_capacity(a.h() as usize);
-    let mut feats = Vec::with_capacity(a.h() as usize);
+    let mut edges = Vec::with_capacity(a.h() as usize);
     for y in a.y0..a.y1 {
         let r = row(img, y, a.x0, x1);
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         let mut flat = true;
-        let mut f = [0u32; FEAT_BUCKETS];
         let first = &r[0..4];
+        let mut e = [0u16; EDGE_BUCKETS];
+        let mut prev_l = 0i32;
         for (i, p) in r.chunks_exact(4).enumerate() {
             let v = u32::from_le_bytes([p[0], p[1], p[2], 0]);
             h = (h ^ v as u64).wrapping_mul(0x0100_0000_01b3);
@@ -201,22 +218,73 @@ fn signatures(img: &RgbaImage, a: &Area, x1: u32) -> Sigs {
             if flat && p != first {
                 flat = false;
             }
-            let lum = (p[0] as u32 * 3 + p[1] as u32 * 6 + p[2] as u32) / 10;
-            let b = (i / bucket_px).min(FEAT_BUCKETS - 1);
-            f[b] += lum;
+            let l = (p[0] as i32 * 3 + p[1] as i32 * 6 + p[2] as i32) / 10;
+            if i > 0 {
+                let d = (l - prev_l).abs();
+                if d >= 8 {
+                    let b = i * EDGE_BUCKETS / n;
+                    e[b] = e[b].saturating_add(d.min(96) as u16);
+                }
+            }
+            prev_l = l;
         }
         rows.push(RowSig { hash: h, flat });
-        feats.push(f);
+        edges.push(e);
     }
-    Sigs {
-        rows,
-        feats,
-        bucket_px: bucket_px as u32,
+    Sigs { rows, edges }
+}
+
+/// Relative difference of two rows' edge profiles (0 = same, ~1 = unrelated); None if both empty.
+#[inline]
+fn row_err(a: &[u16; EDGE_BUCKETS], b: &[u16; EDGE_BUCKETS]) -> Option<f32> {
+    let mut sa = 0u32;
+    let mut sb = 0u32;
+    let mut d = 0u32;
+    for k in 0..EDGE_BUCKETS {
+        sa += a[k] as u32;
+        sb += b[k] as u32;
+        d += (a[k] as i32 - b[k] as i32).unsigned_abs();
+    }
+    if sa + sb < 60 {
+        None
+    } else {
+        Some(d as f32 / (sa + sb + 60) as f32)
     }
 }
 
+/// Mean error of the best-matching 85% of rows when `cur` is `prev` moved up by `dy`.
+/// Ignoring the worst rows makes it tolerate sticky bars, hover highlights and animations.
+fn trimmed_err(prev: &Sigs, cur: &Sigs, dy: usize, buf: &mut Vec<f32>) -> Option<f32> {
+    trimmed_err_k(prev, cur, dy, buf, 85)
+}
+
+fn trimmed_err_k(
+    prev: &Sigs,
+    cur: &Sigs,
+    dy: usize,
+    buf: &mut Vec<f32>,
+    keep_pct: usize,
+) -> Option<f32> {
+    let n = prev.edges.len();
+    if dy >= n {
+        return None;
+    }
+    buf.clear();
+    for j in 0..n - dy {
+        if let Some(e) = row_err(&prev.edges[j + dy], &cur.edges[j]) {
+            buf.push(e);
+        }
+    }
+    if buf.len() < 12 {
+        return None;
+    }
+    let k = (buf.len() * keep_pct / 100).max(1);
+    buf.select_nth_unstable_by(k - 1, |a, b| a.total_cmp(b));
+    Some(buf[..k].iter().sum::<f32>() / k as f32)
+}
+
 /// How far did `cur` scroll relative to `prev`? (`cur[j] == prev[j + dy]`)
-fn find_shift(prev: &Sigs, cur: &Sigs) -> Shift {
+fn find_shift(prev: &Sigs, cur: &Sigs, hint: Option<u32>) -> Shift {
     let n = prev.rows.len();
     if n == 0 || cur.rows.len() != n {
         return Shift::Unknown;
@@ -230,7 +298,7 @@ fn find_shift(prev: &Sigs, cur: &Sigs) -> Shift {
         return Shift::Same;
     }
 
-    // 1. Exact row-hash voting.
+    // 1. Exact row-hash voting (pixel-perfect scrolling, the common case).
     let mut map: HashMap<u64, Vec<usize>> = HashMap::new();
     for (i, r) in prev.rows.iter().enumerate() {
         if !r.flat {
@@ -244,7 +312,7 @@ fn find_shift(prev: &Sigs, cur: &Sigs) -> Shift {
         }
         if let Some(list) = map.get(&r.hash) {
             if list.len() > 12 {
-                continue; // too common (e.g. repeated separators) to be informative
+                continue;
             }
             for &i in list {
                 if i > j {
@@ -286,50 +354,121 @@ fn find_shift(prev: &Sigs, cur: &Sigs) -> Shift {
         return Shift::By(dy as u32);
     }
 
-    // 2. Fuzzy fallback: compare coarse luminance profiles.
-    fuzzy_shift(prev, cur)
+    // 2. Robust edge matching.
+    edge_shift(prev, cur, hint)
 }
 
-fn fuzzy_shift(prev: &Sigs, cur: &Sigs) -> Shift {
-    let n = prev.feats.len();
+fn edge_shift(prev: &Sigs, cur: &Sigs, hint: Option<u32>) -> Shift {
+    match edge_shift_coarse(prev, cur, hint) {
+        Shift::By(dy) => {
+            // Trimming hides 1-row misalignments; settle the exact offset with every row.
+            let n = prev.edges.len();
+            let mut buf = Vec::new();
+            let lo = dy.saturating_sub(3).max(1) as usize;
+            let hi = (dy as usize + 3).min(n - MIN_OVERLAP as usize);
+            let best = (lo..=hi)
+                .filter_map(|d| trimmed_err_k(prev, cur, d, &mut buf, 98).map(|e| (d, e)))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            Shift::By(best.map(|b| b.0 as u32).unwrap_or(dy))
+        }
+        other => other,
+    }
+}
+
+fn edge_shift_coarse(prev: &Sigs, cur: &Sigs, hint: Option<u32>) -> Shift {
+    let n = prev.edges.len();
     if (n as u32) < MIN_OVERLAP * 2 {
         return Shift::Unknown;
     }
-    let norm = prev.bucket_px as f32;
-    let err_at = |dy: usize| -> f32 {
-        let mut s: u64 = 0;
-        let cnt = n - dy;
-        for j in 0..cnt {
-            let a = &prev.feats[j + dy];
-            let b = &cur.feats[j];
-            for k in 0..FEAT_BUCKETS {
-                s += (a[k] as i64 - b[k] as i64).unsigned_abs();
-            }
-        }
-        s as f32 / (cnt * FEAT_BUCKETS) as f32 / norm
-    };
-    let e0 = err_at(0);
-    if e0 < 1.0 {
+    let mut buf = Vec::with_capacity(n);
+    let e0 = trimmed_err(prev, cur, 0, &mut buf).unwrap_or(1.0);
+    if e0 < 0.03 {
         return Shift::Same;
     }
-    let mut errs = Vec::with_capacity(n);
-    for dy in 1..=(n - MIN_OVERLAP as usize) {
-        errs.push((dy, err_at(dy)));
+    let max_dy = n - MIN_OVERLAP as usize;
+    let mut errs: Vec<(usize, f32)> = Vec::with_capacity(max_dy);
+    for dy in 1..=max_dy {
+        if let Some(e) = trimmed_err(prev, cur, dy, &mut buf) {
+            errs.push((dy, e));
+        }
     }
     let Some(&(bdy, be)) = errs.iter().min_by(|a, b| a.1.total_cmp(&b.1)) else {
         return Shift::Unknown;
     };
-    // Must be clearly good, clearly better than "not moved", and unambiguous.
+    if std::env::var("GLIMPSE_STITCH_DEBUG").is_ok() {
+        let second = errs
+            .iter()
+            .filter(|(dy, _)| (*dy as i64 - bdy as i64).abs() > 3)
+            .map(|x| x.1)
+            .fold(f32::MAX, f32::min);
+        eprintln!(
+            "edge_shift: e0={e0:.3} best dy={bdy} err={be:.3} second={second:.3} hint={hint:?}"
+        );
+    }
+    if be > 0.22 || be > e0 * 0.7 {
+        return Shift::Unknown;
+    }
     let second = errs
         .iter()
         .filter(|(dy, _)| (*dy as i64 - bdy as i64).abs() > 3)
         .map(|x| x.1)
         .fold(f32::MAX, f32::min);
-    if be < 4.0 && be * 2.0 < e0 && be * 1.4 < second {
-        Shift::By(bdy as u32)
-    } else {
-        Shift::Unknown
+    if second > be * 1.25 + 0.02 {
+        return Shift::By(bdy as u32);
     }
+    // Ambiguous (e.g. a list of near-identical rows): pick the good candidate closest to the
+    // expected distance, if we have one.
+    if let Some(h) = hint {
+        let ok = be * 1.25 + 0.02;
+        if let Some(&(dy, _)) = errs
+            .iter()
+            .filter(|(_, e)| *e <= ok)
+            .min_by_key(|(dy, _)| (*dy as i64 - h as i64).abs())
+        {
+            let rel = (dy as f32 - h as f32).abs() / h.max(1) as f32;
+            if rel < 0.45 {
+                return Shift::By(dy as u32);
+            }
+        }
+    }
+    Shift::Unknown
+}
+
+/// After the first successful match, drop rows at the top / bottom of the area that don't
+/// move with the content (sticky headers that fade in, sticky footers, player bars…).
+fn sticky_trim(prev: &Sigs, cur: &Sigs, dy: usize) -> (u32, u32) {
+    let n = prev.rows.len();
+    if dy >= n {
+        return (0, 0);
+    }
+    let good = |i_prev: usize, j_cur: usize| -> bool {
+        prev.rows[i_prev].hash == cur.rows[j_cur].hash
+            || row_err(&prev.edges[i_prev], &cur.edges[j_cur]).is_none_or(|e| e < 0.2)
+    };
+    let run = 6;
+    let limit = n / 3;
+    let mut top = 0;
+    'top: for j in 0..(n - dy).saturating_sub(run).min(limit) {
+        for k in 0..run {
+            if !good(j + k + dy, j + k) {
+                continue 'top;
+            }
+        }
+        top = j;
+        break;
+    }
+    let mut bottom = 0;
+    'bot: for t in 0..(n - dy).saturating_sub(run).min(limit) {
+        let i = n - 1 - t; // prev row, matching cur row i - dy
+        for k in 0..run {
+            if !good(i - k, i - k - dy) {
+                continue 'bot;
+            }
+        }
+        bottom = t;
+        break;
+    }
+    (top as u32, bottom as u32)
 }
 
 pub struct Stitcher {
@@ -368,12 +507,19 @@ impl Stitcher {
         self.first.height() + self.added
     }
 
+    #[allow(dead_code)]
     pub fn push(&mut self, cur: RgbaImage) -> Push {
+        self.push_with_hint(cur, None)
+    }
+
+    /// `hint`: roughly how far we expect the page to have moved (helps with repetitive lists).
+    pub fn push_with_hint(&mut self, cur: RgbaImage, hint: Option<u32>) -> Push {
         if cur.dimensions() != self.first.dimensions() {
             return Push::Lost;
         }
-        if self.area.is_none() {
-            let Some(bb) = diff_bbox(&self.prev, &cur) else {
+        let first_push = self.area.is_none();
+        if first_push {
+            let Some(bb) = diff_area(&self.prev, &cur) else {
                 return Push::Same;
             };
             let (w, h) = cur.dimensions();
@@ -393,12 +539,31 @@ impl Stitcher {
             self.area = Some(a);
             self.prev_sigs = Some(signatures(&self.prev, &a, self.sig_x1));
         }
-        let a = self.area.unwrap();
-        let cs = signatures(&cur, &a, self.sig_x1);
-        match find_shift(self.prev_sigs.as_ref().unwrap(), &cs) {
+        let mut a = self.area.unwrap();
+        let mut cs = signatures(&cur, &a, self.sig_x1);
+        let shift = find_shift(self.prev_sigs.as_ref().unwrap(), &cs, hint);
+        if first_push && shift == Shift::Unknown {
+            // Couldn't make sense of the first scroll; try again from scratch next time.
+            self.area = None;
+            self.prev_sigs = None;
+            return Push::Lost;
+        }
+        match shift {
             Shift::Same => Push::Same,
             Shift::Unknown => Push::Lost,
             Shift::By(dy) => {
+                if first_push {
+                    let (t, b) = sticky_trim(self.prev_sigs.as_ref().unwrap(), &cs, dy as usize);
+                    if std::env::var("GLIMPSE_STITCH_DEBUG").is_ok() {
+                        eprintln!("first push: area={a:?} dy={dy} sticky trim top={t} bottom={b}");
+                    }
+                    if t + b > 0 && a.h() > t + b + dy + MIN_OVERLAP {
+                        a.y0 += t;
+                        a.y1 -= b;
+                        self.area = Some(a);
+                        cs = signatures(&cur, &a, self.sig_x1);
+                    }
+                }
                 let dy = dy.min(a.h());
                 let strip =
                     image::imageops::crop_imm(&cur, 0, a.y1 - dy, cur.width(), dy).to_image();
@@ -627,5 +792,143 @@ mod tests {
         let out = st.finish();
         let d = out.height() as i64 - page.height() as i64;
         assert!(d.abs() <= 2, "height off by {d}");
+    }
+
+    /// Spotify-like playlist: content scrolls over a *fixed* gradient, a top bar fades in as
+    /// you scroll, the row under the mouse is highlighted, a sidebar icon animates and the
+    /// player's progress bar moves. Rows all have the same layout.
+    #[test]
+    fn handles_spotify_like_playlist() {
+        let (fw, fh) = (900u32, 640u32);
+        let (side, header, player) = (220u32, 0u32, 80u32);
+        let vw = fw - side - 12;
+        let vh = fh - header - player;
+        let rows = 60u32;
+        let row_h = 56u32;
+        let banner = 280u32;
+        let page_h = banner + rows * row_h + 40;
+        // page content as (alpha mask, colour) – None = transparent (shows the gradient)
+        let mut seed: u32 = 99;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        let mut page: Vec<Option<[u8; 3]>> = vec![None; (vw * page_h) as usize];
+        let mut fill =
+            |page: &mut Vec<Option<[u8; 3]>>, x0: u32, y0: u32, w: u32, h: u32, c: [u8; 3]| {
+                for y in y0..(y0 + h).min(page_h) {
+                    for x in x0..(x0 + w).min(vw) {
+                        page[(y * vw + x) as usize] = Some(c);
+                    }
+                }
+            };
+        fill(&mut page, 30, 40, 200, 200, [180, 60, 90]); // playlist cover
+        fill(&mut page, 260, 150, 300, 40, [240, 240, 240]); // title
+        for r in 0..rows {
+            let y = banner + r * row_h;
+            let c = (rnd() % 200) as u8;
+            fill(&mut page, 20, y + 8, 40, 40, [c, 200 - c, 120]);
+            let tw = 80 + rnd() % 220;
+            fill(&mut page, 75, y + 12, tw, 12, [235, 235, 235]);
+            let aw = 50 + rnd() % 150;
+            fill(&mut page, 75, y + 32, aw, 9, [160, 160, 160]);
+            let lw = 60 + rnd() % 120;
+            fill(&mut page, 380, y + 20, lw, 10, [160, 160, 160]);
+            fill(&mut page, vw - 60, y + 20, 30, 10, [160, 160, 160]);
+        }
+        let mouse_y = 300u32;
+        let frame = |off: u32, t: u32| -> RgbaImage {
+            let mut f = RgbaImage::new(fw, fh);
+            for y in 0..fh {
+                for x in 0..fw {
+                    let px = if x < side {
+                        // sidebar with an animated "now playing" icon
+                        let anim = x > 20 && x < 30 && y > 100 && y < 100 + 5 + (t * 7) % 20;
+                        if anim {
+                            [30, 215, 96]
+                        } else {
+                            [18, 18, 18]
+                        }
+                    } else if y >= fh - player {
+                        let prog = x < side + 100 + t * 13 && y == fh - 20;
+                        if prog {
+                            [255, 255, 255]
+                        } else {
+                            [24, 24, 24]
+                        }
+                    } else if x >= fw - 12 {
+                        let thumb = (y as u64) * page_h as u64 / vh as u64;
+                        let near = thumb.abs_diff(off as u64 + 100) < 60;
+                        if near {
+                            [120, 120, 120]
+                        } else {
+                            [30, 30, 30]
+                        }
+                    } else {
+                        let vx = x - side;
+                        let vy = y - header;
+                        // fixed vertical gradient behind the scrolling content
+                        let g = 90u32.saturating_sub(vy * 70 / vh) as u8;
+                        let mut c = [g / 2 + 10, g / 3 + 10, g + 10];
+                        if let Some(pc) = page[((off + vy) * vw + vx) as usize] {
+                            c = pc;
+                        }
+                        // hover highlight on the row under the mouse
+                        if vy.abs_diff(mouse_y) < 28
+                            && page[((off + vy) * vw + vx) as usize].is_none()
+                        {
+                            c = [c[0] + 25, c[1] + 25, c[2] + 25];
+                        }
+                        // top bar fading in with scroll
+                        if vy < 64 {
+                            let a = (off.min(300) * 255 / 300) as u32;
+                            for k in 0..3 {
+                                c[k] = ((c[k] as u32 * (255 - a) + 40 * a) / 255) as u8;
+                            }
+                        }
+                        c
+                    };
+                    f.put_pixel(x, y, image::Rgba([px[0], px[1], px[2], 255]));
+                }
+            }
+            f
+        };
+        let mut st = Stitcher::new(frame(0, 0), true);
+        let mut off = 0;
+        let mut t = 1;
+        let mut hint = None;
+        let end = page_h - vh;
+        let mut steps = 0;
+        while off < end && steps < 40 {
+            let step = 230;
+            off = (off + step).min(end);
+            let r = st.push_with_hint(frame(off, t), hint);
+            t += 1;
+            steps += 1;
+            match r {
+                Push::Appended(dy) => {
+                    assert!(dy.abs_diff(step) <= 1 || off == end, "dy {dy} at off {off}");
+                    hint = Some(dy);
+                }
+                other => panic!("push failed at off={off}: {other:?}"),
+            }
+        }
+        let a = st.area().unwrap();
+        let out = st.finish();
+        // Content from the scroll area: page height minus anything trimmed as sticky.
+        let expected = page_h - (a.y0 - header) - (header + vh - a.y1);
+        let d = out.height() as i64 - expected as i64;
+        assert!(
+            d.abs() <= 3,
+            "height {} vs {expected} (area {a:?})",
+            out.height()
+        );
+        assert!(a.x0 >= side - 2, "sidebar should be excluded: {a:?}");
+        assert!(
+            a.y1 <= fh - player + 2,
+            "player bar should be excluded: {a:?}"
+        );
     }
 }
