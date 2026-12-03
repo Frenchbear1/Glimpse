@@ -36,3 +36,25 @@ pub fn rgb(hex: u32) -> windows::Win32::Foundation::COLORREF {
     let b = hex & 0xff;
     windows::Win32::Foundation::COLORREF(r | (g << 8) | (b << 16))
 }
+
+/// Brings one of our windows to the foreground so it gets keyboard input (Esc etc.), even when
+/// another app owns the foreground (Windows normally blocks that for background processes).
+pub fn force_foreground(hwnd: windows::Win32::Foundation::HWND) {
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    unsafe {
+        super::keys::tap_dummy();
+        let fg = GetForegroundWindow();
+        let fg_thread = GetWindowThreadProcessId(fg, None);
+        let me = GetCurrentThreadId();
+        let attached =
+            fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, true).as_bool();
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        let _ = SetFocus(hwnd);
+        if attached {
+            let _ = AttachThreadInput(me, fg_thread, false);
+        }
+    }
+}

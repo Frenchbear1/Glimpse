@@ -570,6 +570,7 @@ impl Editor {
     }
 
     fn toolbar_tools(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().slider_width = 120.0;
         ui.spacing_mut().item_spacing.x = 2.0;
         for &(t, tip, _) in TOOLS {
             if Self::tool_button(ui, t, self.tool == t, tip).clicked() {

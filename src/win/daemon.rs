@@ -5,9 +5,9 @@ use super::gdi::wide;
 use super::hud::{sleep_pump, Hud};
 use super::overlay::{self, Mode};
 use super::scroll;
-use crate::config::{self, Config, Status};
+use crate::config::{self, Config};
 use crate::geom::Rect;
-use crate::ipc::{self, Action, WM_APP_ACTION, WM_APP_RELOAD};
+use crate::ipc::{self, Action, WM_APP_ACTION, WM_APP_PAUSE, WM_APP_RELOAD};
 use image::RgbaImage;
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -16,7 +16,6 @@ use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -78,41 +77,6 @@ fn add_tray(hwnd: HWND, icon: HICON) {
     }
 }
 
-fn register_hotkeys(hwnd: HWND, cfg: &Config) {
-    let mut status = Status::default();
-    let list = [
-        (Action::Bar, &cfg.hotkey_bar),
-        (Action::Smart, &cfg.hotkey_smart),
-        (Action::Scroll, &cfg.hotkey_scroll),
-        (Action::Full, &cfg.hotkey_full),
-        (Action::LastRegion, &cfg.hotkey_last),
-    ];
-    for (a, s) in list {
-        unsafe {
-            let _ = UnregisterHotKey(hwnd, a as i32);
-        }
-        if s.trim().is_empty() {
-            continue;
-        }
-        match crate::hotkey::parse(s) {
-            Ok((mods, vk)) => unsafe {
-                let ok =
-                    RegisterHotKey(hwnd, a as i32, HOT_KEY_MODIFIERS(mods | MOD_NOREPEAT.0), vk);
-                if ok.is_err() {
-                    status.hotkey_errors.push(format!(
-                        "{s} ({}) is already used by another app or by Windows",
-                        a.label()
-                    ));
-                }
-            },
-            Err(e) => status
-                .hotkey_errors
-                .push(format!("{} hotkey: {e}", a.label())),
-        }
-    }
-    config::save_status(&status);
-}
-
 fn show_menu(hwnd: HWND) {
     let cfg = config::load();
     unsafe {
@@ -132,24 +96,37 @@ fn show_menu(hwnd: HWND) {
         item(
             menu,
             Action::Smart as usize,
-            &format!("Capture window or region{}", hk(&cfg.hotkey_smart)),
+            &format!(
+                "Capture window or region{}",
+                hk(&cfg.hotkeys.first(Action::Smart))
+            ),
         );
         item(
             menu,
             Action::Scroll as usize,
-            &format!("Scrolling capture (whole page){}", hk(&cfg.hotkey_scroll)),
+            &format!(
+                "Scrolling capture (whole page){}",
+                hk(&cfg.hotkeys.first(Action::Scroll))
+            ),
         );
         item(
             menu,
             Action::Full as usize,
-            &format!("Full screen{}", hk(&cfg.hotkey_full)),
+            &format!("Full screen{}", hk(&cfg.hotkeys.first(Action::Full))),
         );
-        item(menu, Action::AllScreens as usize, "All monitors");
+        item(
+            menu,
+            Action::AllScreens as usize,
+            &format!("All monitors{}", hk(&cfg.hotkeys.first(Action::AllScreens))),
+        );
         if cfg.last_region.is_some() {
             item(
                 menu,
                 Action::LastRegion as usize,
-                &format!("Repeat last region{}", hk(&cfg.hotkey_last)),
+                &format!(
+                    "Repeat last region{}",
+                    hk(&cfg.hotkeys.first(Action::LastRegion))
+                ),
             );
         }
         for s in [3usize, 5, 10] {
@@ -232,7 +209,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_APP_RELOAD => {
-            register_hotkeys(hwnd, &config::load());
+            super::keys::set_bindings(&config::load());
+            LRESULT(0)
+        }
+        WM_APP_PAUSE => {
+            super::keys::set_paused(wp.0 != 0);
             LRESULT(0)
         }
         WM_DESTROY => {
@@ -286,7 +267,8 @@ pub fn run() {
         });
         add_tray(hwnd, icon);
         super::bar::init(hwnd);
-        register_hotkeys(hwnd, &config::load());
+        super::keys::set_bindings(&config::load());
+        super::keys::start(hwnd);
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {

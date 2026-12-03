@@ -59,6 +59,122 @@ fn vk_from_name(up: &str) -> Option<u32> {
         "SPACE" => 0x20,
         "TAB" => 0x09,
         "`" | "BACKTICK" | "GRAVE" => 0xC0,
+        "LEFT" => 0x25,
+        "UP" => 0x26,
+        "RIGHT" => 0x27,
+        "DOWN" => 0x28,
+        "ENTER" | "RETURN" => 0x0D,
+        "BACKSPACE" => 0x08,
+        "-" | "MINUS" => 0xBD,
+        "=" | "EQUALS" | "PLUS" => 0xBB,
+        "," | "COMMA" => 0xBC,
+        "." | "PERIOD" => 0xBE,
+        "/" | "SLASH" => 0xBF,
+        ";" | "SEMICOLON" => 0xBA,
+        "'" | "QUOTE" => 0xDE,
+        "[" => 0xDB,
+        "]" => 0xDD,
+        "\\" | "BACKSLASH" => 0xDC,
+        n if n.starts_with("NUM") && n.len() == 4 && n.as_bytes()[3].is_ascii_digit() => {
+            0x60 + (n.as_bytes()[3] - b'0') as u32
+        }
+        _ => return None,
+    })
+}
+
+/// Display name for a virtual-key code (inverse of the parser).
+pub fn vk_name(vk: u32) -> Option<String> {
+    Some(match vk {
+        0x30..=0x39 | 0x41..=0x5A => (vk as u8 as char).to_string(),
+        0x70..=0x87 => format!("F{}", vk - 0x70 + 1),
+        0x60..=0x69 => format!("Num{}", vk - 0x60),
+        0x2C => "PrintScreen".into(),
+        0x2D => "Insert".into(),
+        0x2E => "Delete".into(),
+        0x24 => "Home".into(),
+        0x23 => "End".into(),
+        0x21 => "PageUp".into(),
+        0x22 => "PageDown".into(),
+        0x13 => "Pause".into(),
+        0x91 => "ScrollLock".into(),
+        0x20 => "Space".into(),
+        0x09 => "Tab".into(),
+        0xC0 => "`".into(),
+        0x25 => "Left".into(),
+        0x26 => "Up".into(),
+        0x27 => "Right".into(),
+        0x28 => "Down".into(),
+        0x0D => "Enter".into(),
+        0x08 => "Backspace".into(),
+        0xBD => "-".into(),
+        0xBB => "=".into(),
+        0xBC => ",".into(),
+        0xBE => ".".into(),
+        0xBF => "/".into(),
+        0xBA => ";".into(),
+        0xDE => "'".into(),
+        0xDB => "[".into(),
+        0xDD => "]".into(),
+        0xDC => "\\".into(),
+        _ => return None,
+    })
+}
+
+/// Canonical text for a combination, e.g. "Ctrl+Shift+PrintScreen".
+pub fn format(mods: u32, vk: u32) -> Option<String> {
+    let mut s = String::new();
+    for (m, n) in [
+        (MOD_CONTROL, "Ctrl+"),
+        (MOD_ALT, "Alt+"),
+        (MOD_SHIFT, "Shift+"),
+        (MOD_WIN, "Win+"),
+    ] {
+        if mods & m != 0 {
+            s.push_str(n);
+        }
+    }
+    s.push_str(&vk_name(vk)?);
+    Some(s)
+}
+
+/// Same combination written differently ("ctrl + prtsc" vs "Ctrl+PrintScreen")?
+pub fn same(a: &str, b: &str) -> bool {
+    matches!((parse(a), parse(b)), (Ok(x), Ok(y)) if x == y)
+}
+
+/// Well-known Windows / app shortcuts that other programs would stop receiving.
+pub fn well_known(mods: u32, vk: u32) -> Option<&'static str> {
+    let c = |k: u8| k as u32;
+    Some(match (mods, vk) {
+        (MOD_CONTROL, v) if v == c(b'C') => "Copy",
+        (MOD_CONTROL, v) if v == c(b'V') => "Paste",
+        (MOD_CONTROL, v) if v == c(b'X') => "Cut",
+        (MOD_CONTROL, v) if v == c(b'Z') => "Undo",
+        (MOD_CONTROL, v) if v == c(b'Y') => "Redo",
+        (MOD_CONTROL, v) if v == c(b'A') => "Select all",
+        (MOD_CONTROL, v) if v == c(b'S') => "Save",
+        (MOD_CONTROL, v) if v == c(b'P') => "Print",
+        (MOD_CONTROL, v) if v == c(b'F') => "Find",
+        (MOD_CONTROL, v) if v == c(b'N') => "New",
+        (MOD_CONTROL, v) if v == c(b'O') => "Open",
+        (MOD_CONTROL, v) if v == c(b'W') => "Close tab",
+        (MOD_CONTROL, v) if v == c(b'T') => "New tab",
+        (MOD_ALT, 0x09) => "Switch windows",
+        (MOD_ALT, 0x73) => "Close window",
+        (m, v) if m == MOD_WIN | MOD_SHIFT && v == c(b'S') => "Windows Snipping Tool",
+        (MOD_WIN, v) if v == c(b'L') => "Lock screen (can't be overridden)",
+        (MOD_WIN, v) if v == c(b'D') => "Show desktop",
+        (MOD_WIN, v) if v == c(b'E') => "File Explorer",
+        (MOD_WIN, v) if v == c(b'R') => "Run",
+        (MOD_WIN, v) if v == c(b'V') => "Clipboard history",
+        (MOD_WIN, 0x2C) => "Windows screenshot to folder",
+        (MOD_ALT, 0x2C) => "Windows copy active window",
+        (0, 0x2C) => return None,
+        (0, v)
+            if (0x30..=0x5A).contains(&v) || v == 0x20 || v == 0x0D || v == 0x08 || v == 0x09 =>
+        {
+            "Typing — this key would stop working everywhere"
+        }
         _ => return None,
     })
 }

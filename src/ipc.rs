@@ -5,6 +5,9 @@ pub const DAEMON_CLASS: &str = "GlimpseDaemonWnd";
 pub const WM_APP_ACTION: u32 = 0x8000 + 10;
 #[allow(dead_code)]
 pub const WM_APP_RELOAD: u32 = 0x8000 + 11;
+/// wParam 1 = pause global shortcuts (while the settings window records one), 0 = resume.
+#[allow(dead_code)]
+pub const WM_APP_PAUSE: u32 = 0x8000 + 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -121,6 +124,14 @@ mod imp {
     pub fn start_daemon() {
         let _ = ensure();
     }
+
+    pub fn pause_hotkeys(p: bool) {
+        if let Some(h) = find() {
+            unsafe {
+                let _ = PostMessageW(h, WM_APP_PAUSE, WPARAM(p as usize), LPARAM(0));
+            }
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -134,6 +145,7 @@ mod imp {
     }
     pub fn reload() {}
     pub fn start_daemon() {}
+    pub fn pause_hotkeys(_p: bool) {}
 }
 
 #[allow(unused_imports)]

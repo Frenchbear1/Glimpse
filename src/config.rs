@@ -17,7 +17,7 @@ impl Format {
     }
 }
 
-pub const CONFIG_VERSION: u32 = 2;
+pub const CONFIG_VERSION: u32 = 3;
 
 fn zero() -> u32 {
     0
@@ -38,12 +38,20 @@ pub struct Config {
     pub after_save: bool,
     pub after_editor: bool,
 
-    /// Opens the floating capture bar.
-    pub hotkey_bar: String,
-    pub hotkey_smart: String,
-    pub hotkey_scroll: String,
-    pub hotkey_full: String,
-    pub hotkey_last: String,
+    /// Keyboard shortcuts (any number per action).
+    pub hotkeys: Hotkeys,
+
+    // Pre-v3 single hotkeys, read only for migration.
+    #[serde(skip_serializing, rename = "hotkey_bar")]
+    old_bar: Option<String>,
+    #[serde(skip_serializing, rename = "hotkey_smart")]
+    old_smart: Option<String>,
+    #[serde(skip_serializing, rename = "hotkey_scroll")]
+    old_scroll: Option<String>,
+    #[serde(skip_serializing, rename = "hotkey_full")]
+    old_full: Option<String>,
+    #[serde(skip_serializing, rename = "hotkey_last")]
+    old_last: Option<String>,
 
     /// Scrolling capture.
     pub scroll_to_top: bool,
@@ -56,6 +64,67 @@ pub struct Config {
     pub last_region: Option<Rect>,
     /// Where the floating bar was last dragged to (window top-left, physical px).
     pub bar_pos: Option<(i32, i32)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hotkeys {
+    pub bar: Vec<String>,
+    pub smart: Vec<String>,
+    pub scroll: Vec<String>,
+    pub full: Vec<String>,
+    pub all: Vec<String>,
+    pub last: Vec<String>,
+}
+
+impl Default for Hotkeys {
+    fn default() -> Self {
+        Hotkeys {
+            bar: vec!["PrintScreen".into()],
+            smart: vec![],
+            scroll: vec!["Ctrl+PrintScreen".into()],
+            full: vec!["Shift+PrintScreen".into()],
+            all: vec![],
+            last: vec!["Ctrl+Shift+PrintScreen".into()],
+        }
+    }
+}
+
+impl Hotkeys {
+    /// (action, label, shortcuts) for every bindable action, in display order.
+    pub fn entries(&self) -> [(crate::ipc::Action, &'static str, &Vec<String>); 6] {
+        use crate::ipc::Action::*;
+        [
+            (Bar, "Open the capture bar", &self.bar),
+            (Smart, "Window or region", &self.smart),
+            (Scroll, "Scrolling capture", &self.scroll),
+            (Full, "Full screen", &self.full),
+            (AllScreens, "All monitors", &self.all),
+            (LastRegion, "Repeat last region", &self.last),
+        ]
+    }
+
+    pub fn list_mut(&mut self, a: crate::ipc::Action) -> Option<&mut Vec<String>> {
+        use crate::ipc::Action::*;
+        Some(match a {
+            Bar => &mut self.bar,
+            Smart => &mut self.smart,
+            Scroll => &mut self.scroll,
+            Full => &mut self.full,
+            AllScreens => &mut self.all,
+            LastRegion => &mut self.last,
+            _ => return None,
+        })
+    }
+
+    /// First shortcut for an action (for menus and hints), or "".
+    pub fn first(&self, a: crate::ipc::Action) -> String {
+        self.entries()
+            .iter()
+            .find(|e| e.0 == a)
+            .and_then(|e| e.2.first().cloned())
+            .unwrap_or_default()
+    }
 }
 
 impl Default for Config {
@@ -71,11 +140,12 @@ impl Default for Config {
             after_copy: true,
             after_save: true,
             after_editor: true,
-            hotkey_bar: "PrintScreen".into(),
-            hotkey_smart: String::new(),
-            hotkey_scroll: "Ctrl+PrintScreen".into(),
-            hotkey_full: "Shift+PrintScreen".into(),
-            hotkey_last: "Ctrl+Shift+PrintScreen".into(),
+            hotkeys: Hotkeys::default(),
+            old_bar: None,
+            old_smart: None,
+            old_scroll: None,
+            old_full: None,
+            old_last: None,
             scroll_to_top: true,
             scroll_trim: true,
             scroll_max_height: 30000,
@@ -99,24 +169,43 @@ fn config_path() -> PathBuf {
     app_dir().join("config.json")
 }
 
-fn status_path() -> PathBuf {
-    app_dir().join("status.json")
-}
-
 pub fn load() -> Config {
     let mut cfg: Config = std::fs::read_to_string(config_path())
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
     if cfg.version < CONFIG_VERSION {
-        // v2: PrintScreen now opens the capture bar instead of capturing directly.
-        if cfg
-            .hotkey_smart
-            .trim()
-            .eq_ignore_ascii_case(cfg.hotkey_bar.trim())
-        {
-            cfg.hotkey_smart.clear();
+        // v2 made PrintScreen open the bar; v3 allows several shortcuts per action.
+        let one = |s: &Option<String>| -> Option<Vec<String>> {
+            s.as_ref().map(|s| {
+                if s.trim().is_empty() {
+                    vec![]
+                } else {
+                    vec![s.trim().to_string()]
+                }
+            })
+        };
+        let mut hk = Hotkeys::default();
+        if cfg.version >= 2 {
+            if let Some(v) = one(&cfg.old_bar) {
+                hk.bar = v;
+            }
+            if let Some(v) = one(&cfg.old_smart) {
+                hk.smart = v;
+            }
         }
+        if let Some(v) = one(&cfg.old_scroll) {
+            hk.scroll = v;
+        }
+        if let Some(v) = one(&cfg.old_full) {
+            hk.full = v;
+        }
+        if let Some(v) = one(&cfg.old_last) {
+            hk.last = v;
+        }
+        hk.smart
+            .retain(|s| !hk.bar.iter().any(|b| b.eq_ignore_ascii_case(s)));
+        cfg.hotkeys = hk;
         cfg.version = CONFIG_VERSION;
         save(&cfg);
     }
@@ -127,24 +216,4 @@ pub fn save(cfg: &Config) {
     if let Ok(s) = serde_json::to_string_pretty(cfg) {
         let _ = std::fs::write(config_path(), s);
     }
-}
-
-/// Written by the tray daemon so the home window can show problems (e.g. hotkeys taken).
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Status {
-    pub hotkey_errors: Vec<String>,
-}
-
-pub fn save_status(s: &Status) {
-    if let Ok(j) = serde_json::to_string_pretty(s) {
-        let _ = std::fs::write(status_path(), j);
-    }
-}
-
-pub fn load_status() -> Status {
-    std::fs::read_to_string(status_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
 }

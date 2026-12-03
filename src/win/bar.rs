@@ -143,24 +143,6 @@ pub fn toggle() {
     }
 }
 
-/// Brings the bar to the foreground so it gets keyboard input (Esc, 1–5), even when another
-/// app currently owns the foreground (Windows normally blocks that).
-fn force_foreground(hwnd: HWND) {
-    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-    unsafe {
-        let fg = GetForegroundWindow();
-        let fg_thread = GetWindowThreadProcessId(fg, None);
-        let me = GetCurrentThreadId();
-        let attached = fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, true).as_bool();
-        let _ = BringWindowToTop(hwnd);
-        let _ = SetForegroundWindow(hwnd);
-        let _ = SetFocus(hwnd);
-        if attached {
-            let _ = AttachThreadInput(me, fg_thread, false);
-        }
-    }
-}
-
 pub fn show() {
     let Some(s) = st() else { return };
     let cfg = config::load();
@@ -196,7 +178,7 @@ pub fn show() {
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
         );
-        force_foreground(s.hwnd);
+        super::gdi::force_foreground(s.hwnd);
     }
 }
 
@@ -328,7 +310,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_ACTIVATE => {
             // Stay on top even when another window is clicked; only Esc / × / the hotkey close it.
-            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
             LRESULT(0)
         }
         WM_EXITSIZEMOVE => {

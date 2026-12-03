@@ -1,6 +1,6 @@
 //! The main window: capture buttons, recent captures and settings.
 
-use crate::config::{self, Config, Format, Status};
+use crate::config::{self, Config, Format};
 use crate::ipc::{self, Action};
 use crate::theme::{
     self, ACCENT, ACCENT_2, BG, BORDER, CARD, CARD_HOVER, DANGER, GOOD, MUTED, PANEL, TEXT,
@@ -34,8 +34,11 @@ pub struct Home {
     cfg: Config,
     saved_json: String,
     tab: Tab,
-    status: Status,
     status_checked: Instant,
+    /// Action whose shortcut is being recorded right now.
+    recording: Option<Action>,
+    /// combo -> registered by another program?
+    taken: std::collections::HashMap<String, bool>,
     daemon_ok: bool,
     autostart: bool,
     delay: u32,
@@ -52,8 +55,9 @@ impl Home {
             cfg,
             saved_json,
             tab: Tab::Capture,
-            status: config::load_status(),
             status_checked: Instant::now(),
+            recording: None,
+            taken: Default::default(),
             daemon_ok: ipc::daemon_running(),
             autostart: crate::platform::autostart_enabled(),
             delay: 0,
@@ -163,22 +167,42 @@ impl Home {
         });
         ui.add_space(12.0);
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 22.0;
             for (t, name) in [
                 (Tab::Capture, "Capture"),
                 (Tab::Recent, "Recent"),
                 (Tab::Settings, "Settings"),
             ] {
                 let sel = self.tab == t;
-                let txt = RichText::new(name).font(theme::bold(14.5)).color(if sel {
+                let g = ui
+                    .painter()
+                    .layout_no_wrap(name.to_string(), theme::bold(15.0), TEXT);
+                let (rect, resp) =
+                    ui.allocate_exact_size(g.size() + Vec2::new(0.0, 12.0), Sense::click());
+                let col = if sel {
                     TEXT
+                } else if resp.hovered() {
+                    Color32::from_rgb(0xC8, 0xCC, 0xD4)
                 } else {
                     MUTED
-                });
-                let resp = ui.add(egui::Button::new(txt).fill(if sel {
-                    CARD
-                } else {
-                    Color32::TRANSPARENT
-                }));
+                };
+                ui.painter().text(
+                    rect.left_top(),
+                    Align2::LEFT_TOP,
+                    name,
+                    theme::bold(15.0),
+                    col,
+                );
+                if sel {
+                    let y = rect.bottom() - 2.0;
+                    ui.painter().line_segment(
+                        [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
+                        Stroke::new(2.5_f32, ACCENT),
+                    );
+                }
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
                 if resp.clicked() {
                     self.tab = t;
                     if t == Tab::Recent {
@@ -187,7 +211,10 @@ impl Home {
                 }
             }
         });
-        ui.add_space(6.0);
+        let r = ui.available_rect_before_wrap();
+        ui.painter()
+            .hline(r.x_range(), r.top(), Stroke::new(1.0_f32, BORDER));
+        ui.add_space(14.0);
     }
 
     fn card(
@@ -250,28 +277,6 @@ impl Home {
 
     fn capture_tab(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        if !self.status.hotkey_errors.is_empty() {
-            Frame::new()
-                .fill(DANGER.linear_multiply(0.12))
-                .stroke(Stroke::new(1.0_f32, DANGER.linear_multiply(0.5)))
-                .corner_radius(10)
-                .inner_margin(Margin::same(12))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    for e in &self.status.hotkey_errors {
-                        ui.label(RichText::new(format!("⚠  {e}")).color(TEXT));
-                    }
-                    ui.label(
-                        RichText::new(
-                            "Tip: Windows 11 grabs Print Screen for the Snipping Tool. Turn it off in Settings › Accessibility › Keyboard › \
-                             “Use the Print screen key to open screen capture”, or pick different keys in Settings here.",
-                        )
-                        .color(MUTED)
-                        .small(),
-                    );
-                });
-            ui.add_space(10.0);
-        }
         // The capture bar is the main way in; show how to open it.
         Frame::new()
             .fill(ACCENT.linear_multiply(0.12))
@@ -281,7 +286,8 @@ impl Home {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    let hk = self.cfg.hotkey_bar.trim();
+                    let hk = self.cfg.hotkeys.first(Action::Bar);
+                    let hk = hk.trim();
                     if hk.is_empty() {
                         ui.label("The capture bar has no hotkey — set one in Settings.");
                     } else {
@@ -303,16 +309,16 @@ impl Home {
             });
         ui.add_space(12.0);
         let gap = 14.0;
-        let w = ((ui.available_width() - gap - 14.0) / 2.0).floor();
+        let w = ((ui.available_width() - gap) / 2.0).floor();
         let size = Vec2::new(w, 150.0);
         let cfg = self.cfg.clone();
         let mut action = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
-            if Self::card(ui, size, "Window or region", "Hover to pick a window, or drag any area. A magnifier helps you land on the exact pixel.", &cfg.hotkey_smart, icon_region) {
+            if Self::card(ui, size, "Window or region", "Hover to pick a window, or drag any area. A magnifier helps you land on the exact pixel.", &cfg.hotkeys.first(Action::Smart), icon_region) {
                 action = Some(Action::Smart);
             }
-            if Self::card(ui, size, "Scrolling capture", "Click inside a page, chat or document — Glimpse scrolls it and stitches the whole thing into one image.", &cfg.hotkey_scroll, icon_scroll) {
+            if Self::card(ui, size, "Scrolling capture", "Click inside a page, chat or document — Glimpse scrolls it and stitches the whole thing into one image.", &cfg.hotkeys.first(Action::Scroll), icon_scroll) {
                 action = Some(Action::Scroll);
             }
         });
@@ -324,7 +330,7 @@ impl Home {
                 size,
                 "Full screen",
                 "The whole monitor your mouse is on.",
-                &cfg.hotkey_full,
+                &cfg.hotkeys.first(Action::Full),
                 icon_screen,
             ) {
                 action = Some(Action::Full);
@@ -334,12 +340,16 @@ impl Home {
                 (
                     "Repeat last region",
                     "Capture the exact same area again — great for before/after shots.",
-                    cfg.hotkey_last.as_str(),
+                    cfg.hotkeys.first(Action::LastRegion),
                 )
             } else {
-                ("All monitors", "Every connected display in one image.", "")
+                (
+                    "All monitors",
+                    "Every connected display in one image.",
+                    String::new(),
+                )
             };
-            if Self::card(ui, size, t, d, hk, icon_repeat) {
+            if Self::card(ui, size, t, d, &hk, icon_repeat) {
                 action = Some(if has_last {
                     Action::LastRegion
                 } else {
@@ -505,87 +515,355 @@ impl Home {
     }
 
     fn settings_tab(&mut self, ui: &mut Ui) {
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            section(ui, "After a capture", |ui| {
-                ui.checkbox(&mut self.cfg.after_editor, "Open it in the editor");
-                ui.checkbox(&mut self.cfg.after_copy, "Copy it to the clipboard");
-                ui.checkbox(&mut self.cfg.after_save, "Save it to the screenshots folder");
-            });
-            section(ui, "Saving", |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Folder");
-                    let mut s = self.cfg.save_dir.display().to_string();
-                    if ui.add(egui::TextEdit::singleline(&mut s).desired_width(360.0)).changed() {
-                        self.cfg.save_dir = PathBuf::from(s);
-                    }
-                    if ui.button("Browse…").clicked() {
-                        if let Some(p) = crate::platform::pick_folder(&self.cfg.save_dir) {
-                            self.cfg.save_dir = p;
-                        }
-                    }
+        let ctx = ui.ctx().clone();
+        self.poll_recording();
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width() - 14.0);
+                section(
+                ui,
+                "Keyboard shortcuts",
+                "Give any action as many shortcuts as you like. Click + Add, then press the keys.",
+                |ui| self.shortcuts_ui(ui, &ctx),
+            );
+                section(ui, "After a capture", "Any combination of these.", |ui| {
+                    row(
+                        ui,
+                        "Open in the editor",
+                        "Annotate, crop, then copy or save.",
+                        |ui| {
+                            toggle(ui, &mut self.cfg.after_editor);
+                        },
+                    );
+                    row(
+                        ui,
+                        "Copy to the clipboard",
+                        "Paste it straight into a chat or document.",
+                        |ui| {
+                            toggle(ui, &mut self.cfg.after_copy);
+                        },
+                    );
+                    row(
+                        ui,
+                        "Save to the screenshots folder",
+                        "Every capture is kept, with a timestamped name.",
+                        |ui| {
+                            toggle(ui, &mut self.cfg.after_save);
+                        },
+                    );
                 });
-                ui.horizontal(|ui| {
-                    ui.label("Format");
-                    ui.selectable_value(&mut self.cfg.format, Format::Png, "PNG (lossless)");
-                    ui.selectable_value(&mut self.cfg.format, Format::Jpg, "JPEG (smaller)");
+                section(ui, "Saving", "", |ui| {
+                    row(ui, "Screenshots folder", "", |ui| {
+                        if ui.button("Browse…").clicked() {
+                            if let Some(p) = crate::platform::pick_folder(&self.cfg.save_dir) {
+                                self.cfg.save_dir = p;
+                            }
+                        }
+                        let mut s = self.cfg.save_dir.display().to_string();
+                        let w = (ui.available_width() - 8.0).max(160.0);
+                        if ui
+                            .add(egui::TextEdit::singleline(&mut s).desired_width(w))
+                            .changed()
+                        {
+                            self.cfg.save_dir = PathBuf::from(s);
+                        }
+                    });
+                    row(
+                        ui,
+                        "File format",
+                        "PNG is lossless; JPEG files are smaller.",
+                        |ui| {
+                            ui.selectable_value(&mut self.cfg.format, Format::Jpg, "JPEG");
+                            ui.selectable_value(&mut self.cfg.format, Format::Png, "PNG");
+                        },
+                    );
                     if self.cfg.format == Format::Jpg {
-                        ui.add(egui::Slider::new(&mut self.cfg.jpeg_quality, 40..=100).text("quality"));
+                        row(
+                            ui,
+                            "JPEG quality",
+                            "Higher looks better but makes bigger files.",
+                            |ui| {
+                                ui.add(
+                                    egui::Slider::new(&mut self.cfg.jpeg_quality, 40..=100)
+                                        .suffix("%"),
+                                );
+                            },
+                        );
                     }
                 });
-            });
-            section(ui, "Hotkeys", |ui| {
-                ui.label(RichText::new("Type a combination like Ctrl+Shift+S, Alt+F1 or PrintScreen. Leave empty to disable.").color(MUTED).small());
-                egui::Grid::new("hk").num_columns(3).spacing([12.0, 8.0]).show(ui, |ui| {
-                    for (label, v) in [
-                        ("Open the capture bar", &mut self.cfg.hotkey_bar),
-                        ("Window or region", &mut self.cfg.hotkey_smart),
-                        ("Scrolling capture", &mut self.cfg.hotkey_scroll),
-                        ("Full screen", &mut self.cfg.hotkey_full),
-                        ("Repeat last region", &mut self.cfg.hotkey_last),
-                    ] {
-                        ui.label(label);
-                        ui.add(egui::TextEdit::singleline(v).desired_width(220.0));
-                        if v.trim().is_empty() {
-                            ui.label(RichText::new("off").color(MUTED));
+                section(ui, "Scrolling capture", "", |ui| {
+                    row(
+                        ui,
+                        "Scroll to the top first",
+                        "Start from the very top of the page.",
+                        |ui| {
+                            toggle(ui, &mut self.cfg.scroll_to_top);
+                        },
+                    );
+                    row(
+                        ui,
+                        "Keep only the scrolling part",
+                        "Leaves out fixed headers, browser toolbars and sidebars.",
+                        |ui| {
+                            toggle(ui, &mut self.cfg.scroll_trim);
+                        },
+                    );
+                    row(
+                        ui,
+                        "Page settle time",
+                        "Use Careful for pages that load images as you scroll.",
+                        |ui| {
+                            ui.selectable_value(&mut self.cfg.scroll_settle_ms, 260, "Careful");
+                            ui.selectable_value(&mut self.cfg.scroll_settle_ms, 120, "Normal");
+                            ui.selectable_value(&mut self.cfg.scroll_settle_ms, 60, "Fast");
+                        },
+                    );
+                    row(
+                        ui,
+                        "Maximum height",
+                        "Stops very long pages from growing forever.",
+                        |ui| {
+                            ui.add(
+                                egui::Slider::new(&mut self.cfg.scroll_max_height, 5000..=60000)
+                                    .step_by(1000.0)
+                                    .suffix(" px"),
+                            );
+                        },
+                    );
+                });
+                section(ui, "General", "", |ui| {
+                    row(
+                        ui,
+                        "Magnifier",
+                        "Zoomed view of the pixels under the cursor while selecting.",
+                        |ui| {
+                            toggle(ui, &mut self.cfg.show_magnifier);
+                        },
+                    );
+                    row(
+                        ui,
+                        "Start with Windows",
+                        "Runs quietly in the tray so the shortcuts always work.",
+                        |ui| {
+                            if toggle(ui, &mut self.autostart).changed() {
+                                crate::platform::set_autostart(self.autostart);
+                            }
+                        },
+                    );
+                    row(
+                        ui,
+                        "Tray service",
+                        if self.daemon_ok {
+                            "Running."
                         } else {
-                            match crate::hotkey::parse(v) {
-                                Ok(_) => ui.label(RichText::new("✓").color(GOOD)),
-                                Err(e) => ui.label(RichText::new(e).color(DANGER)),
-                            };
+                            "Not running — shortcuts won't work."
+                        },
+                        |ui| {
+                            if self.daemon_ok {
+                                if ui.button("Quit").clicked() {
+                                    ipc::send(Action::Quit, 0);
+                                    self.daemon_ok = false;
+                                }
+                            } else if theme::primary_button(ui, "Start").clicked() {
+                                ipc::start_daemon();
+                                self.daemon_ok = ipc::daemon_running();
+                            }
+                        },
+                    );
+                    row(ui, "Reset", "Restore every setting to its default.", |ui| {
+                        if ui.button("Reset to defaults").clicked() {
+                            let last = self.cfg.last_region;
+                            let pos = self.cfg.bar_pos;
+                            self.cfg = Config::default();
+                            self.cfg.last_region = last;
+                            self.cfg.bar_pos = pos;
                         }
-                        ui.end_row();
+                    });
+                });
+            });
+    }
+
+    fn poll_recording(&mut self) {
+        let Some(a) = self.recording else { return };
+        if let Some(r) = crate::platform::take_recorded() {
+            self.recording = None;
+            ipc::pause_hotkeys(false);
+            if let Some(combo) = r {
+                if let Some(list) = self.cfg.hotkeys.list_mut(a) {
+                    if !list.iter().any(|k| crate::hotkey::same(k, &combo)) {
+                        list.push(combo);
                     }
-                });
-            });
-            section(ui, "Scrolling capture", |ui| {
-                ui.checkbox(&mut self.cfg.scroll_to_top, "Scroll to the top first");
-                ui.checkbox(&mut self.cfg.scroll_trim, "Keep only the scrolling part (drop fixed headers, toolbars and sidebars)");
-                ui.horizontal(|ui| {
-                    ui.label("Page settle time");
-                    ui.selectable_value(&mut self.cfg.scroll_settle_ms, 60, "Fast");
-                    ui.selectable_value(&mut self.cfg.scroll_settle_ms, 120, "Normal");
-                    ui.selectable_value(&mut self.cfg.scroll_settle_ms, 260, "Careful");
-                    ui.label(RichText::new("(use Careful for pages with lazy-loading images)").color(MUTED).small());
-                });
-                ui.add(egui::Slider::new(&mut self.cfg.scroll_max_height, 5000..=60000).step_by(1000.0).text("max height (px)"));
-            });
-            section(ui, "General", |ui| {
-                ui.checkbox(&mut self.cfg.show_magnifier, "Show the magnifier while selecting");
-                if ui.checkbox(&mut self.autostart, "Start Glimpse with Windows (runs quietly in the tray)").changed() {
-                    crate::platform::set_autostart(self.autostart);
                 }
-                ui.horizontal(|ui| {
-                    if ui.button("Reset to defaults").clicked() {
-                        let last = self.cfg.last_region;
-                        self.cfg = Config { last_region: last, ..Config::default() };
-                    }
-                    if ui.button("Quit tray service").clicked() {
-                        ipc::send(Action::Quit, 0);
-                        self.daemon_ok = false;
+            }
+        }
+    }
+
+    fn start_recording(&mut self, ctx: &egui::Context, a: Action) {
+        if self.recording.is_some() {
+            crate::platform::stop_recording();
+        }
+        self.recording = Some(a);
+        ipc::pause_hotkeys(true);
+        crate::platform::start_recording(ctx);
+    }
+
+    fn cancel_recording(&mut self) {
+        if self.recording.take().is_some() {
+            crate::platform::stop_recording();
+            ipc::pause_hotkeys(false);
+        }
+    }
+
+    fn is_taken(&mut self, combo: &str) -> bool {
+        if let Some(&t) = self.taken.get(combo) {
+            return t;
+        }
+        let t = match crate::hotkey::parse(combo) {
+            Ok((m, v)) => crate::platform::hotkey_taken(m, v),
+            Err(_) => false,
+        };
+        self.taken.insert(combo.to_string(), t);
+        t
+    }
+
+    fn shortcuts_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        // Which actions use each combination (to flag duplicates).
+        let mut users: Vec<((u32, u32), Action)> = Vec::new();
+        for (a, _, list) in self.cfg.hotkeys.entries() {
+            for k in list {
+                if let Ok(p) = crate::hotkey::parse(k) {
+                    users.push((p, a));
+                }
+            }
+        }
+        let names: Vec<(Action, &'static str)> = self
+            .cfg
+            .hotkeys
+            .entries()
+            .iter()
+            .map(|e| (e.0, e.1))
+            .collect();
+        let label_of = move |a: Action| names.iter().find(|e| e.0 == a).map(|e| e.1).unwrap_or("");
+        let entries: Vec<(Action, &'static str, Vec<String>)> = self
+            .cfg
+            .hotkeys
+            .entries()
+            .iter()
+            .map(|e| (e.0, e.1, e.2.clone()))
+            .collect();
+        let mut remove: Option<(Action, usize)> = None;
+        let mut record: Option<Action> = None;
+        let mut cancel = false;
+        for (i, (a, label, list)) in entries.iter().enumerate() {
+            if i > 0 {
+                ui.add_space(2.0);
+                let r = ui.available_rect_before_wrap();
+                ui.painter()
+                    .hline(r.x_range(), r.top(), Stroke::new(1.0_f32, BORDER));
+                ui.add_space(6.0);
+            }
+            let mut notes: Vec<(Color32, String)> = Vec::new();
+            ui.horizontal_top(|ui| {
+                let (lr, _) = ui.allocate_exact_size(Vec2::new(190.0, 30.0), Sense::hover());
+                ui.painter().text(lr.left_center(), Align2::LEFT_CENTER, *label, theme::bold(14.0), TEXT);
+                let add_w = 96.0;
+                let chips_w = (ui.available_width() - add_w - 8.0).max(120.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(chips_w, 30.0),
+                    Layout::left_to_right(Align::Center).with_main_wrap(true),
+                    |ui| {
+                        ui.set_min_width(chips_w);
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                        if list.is_empty() && self.recording != Some(*a) {
+                            ui.label(RichText::new("No shortcut").color(MUTED));
+                        }
+                        for (j, k) in list.iter().enumerate() {
+                            let parsed = crate::hotkey::parse(k);
+                            let mut level = 0; // 0 ok, 1 warn, 2 error
+                            match &parsed {
+                                Err(e) => {
+                                    level = 2;
+                                    notes.push((DANGER, format!("{k}: {e}")));
+                                }
+                                Ok(p) => {
+                                    let others: Vec<&str> = users
+                                        .iter()
+                                        .filter(|(q, b)| q == p && b != a)
+                                        .map(|(_, b)| label_of(*b))
+                                        .collect();
+                                    if !others.is_empty() {
+                                        level = 2;
+                                        notes.push((DANGER, format!("{k} is also set for “{}”. Only one of them will run.", others.join("”, “"))));
+                                    } else if let Some(w) = crate::hotkey::well_known(p.0, p.1) {
+                                        level = 1;
+                                        notes.push((theme::WARN, format!("{k} is normally “{w}”. Glimpse will take it over everywhere.")));
+                                    } else if self.is_taken(k) {
+                                        level = 1;
+                                        notes.push((
+                                            theme::WARN,
+                                            format!("{k} is also registered by another app or Windows. Glimpse gets it first, so the other app won't see it."),
+                                        ));
+                                    }
+                                }
+                            }
+                            if key_chip(ui, k, level) {
+                                remove = Some((*a, j));
+                            }
+                        }
+                        if self.recording == Some(*a) {
+                            let t = ctx.input(|i| i.time);
+                            let pulse = 0.55 + 0.45 * ((t * 4.0).sin() as f32 * 0.5 + 0.5);
+                            Frame::new()
+                                .fill(ACCENT.linear_multiply(0.18))
+                                .stroke(Stroke::new(1.5_f32, ACCENT.linear_multiply(pulse)))
+                                .corner_radius(8)
+                                .inner_margin(Margin::symmetric(10, 5))
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new("Press a key combination…  (Esc cancels)").color(TEXT));
+                                });
+                            ctx.request_repaint();
+                        }
+                    },
+                );
+                ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 30.0), Layout::right_to_left(Align::Center), |ui| {
+                    if self.recording == Some(*a) {
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                    } else if ui.button("+  Add").clicked() {
+                        record = Some(*a);
                     }
                 });
             });
-        });
+            for (c, n) in notes {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_space(194.0);
+                    ui.label(RichText::new(format!("⚠  {n}")).color(c).size(12.5));
+                });
+            }
+        }
+        if let Some((a, j)) = remove {
+            if let Some(l) = self.cfg.hotkeys.list_mut(a) {
+                if j < l.len() {
+                    l.remove(j);
+                }
+            }
+        }
+        if cancel {
+            self.cancel_recording();
+        }
+        if let Some(a) = record {
+            self.start_recording(ctx, a);
+        }
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(
+                "Glimpse catches these keys before other apps do, so Print Screen works even if Windows or another tool uses it.",
+            )
+            .color(MUTED)
+            .size(12.5),
+        );
     }
 
     fn apply_changes(&mut self) {
@@ -597,23 +875,129 @@ impl Home {
             config::save(&self.cfg);
             self.saved_json = serde_json::to_string(&self.cfg).unwrap_or_default();
             ipc::reload();
-            self.status_checked = Instant::now() - Duration::from_millis(1700);
         }
     }
 }
 
-fn section(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
+fn section(ui: &mut Ui, title: &str, help: &str, body: impl FnOnce(&mut Ui)) {
     Frame::new()
         .fill(CARD)
         .corner_radius(12)
-        .inner_margin(Margin::same(16))
+        .inner_margin(Margin::symmetric(18, 14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).font(theme::bold(15.5)));
-            ui.add_space(4.0);
+            ui.label(RichText::new(title).font(theme::bold(16.0)));
+            if !help.is_empty() {
+                ui.label(RichText::new(help).color(MUTED).size(13.0));
+            }
+            ui.add_space(8.0);
             body(ui);
         });
-    ui.add_space(10.0);
+    ui.add_space(12.0);
+}
+
+/// A settings row: title + explanation on the left, the control on the right.
+fn row(ui: &mut Ui, title: &str, help: &str, control: impl FnOnce(&mut Ui)) {
+    let full = ui.available_width();
+    ui.horizontal(|ui| {
+        let left_w = (full * 0.5).clamp(220.0, 420.0);
+        ui.allocate_ui_with_layout(Vec2::new(left_w, 0.0), Layout::top_down(Align::Min), |ui| {
+            ui.set_width(left_w);
+            ui.label(RichText::new(title).color(TEXT).size(14.5));
+            if !help.is_empty() {
+                ui.label(RichText::new(help).color(MUTED).size(12.5));
+            }
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.set_min_height(36.0);
+            control(ui);
+        });
+    });
+    ui.add_space(6.0);
+}
+
+/// iOS-style switch, much easier to see than a checkbox.
+fn toggle(ui: &mut Ui, on: &mut bool) -> egui::Response {
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(44.0, 24.0), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let t = ui.ctx().animate_bool(resp.id, *on);
+    let off_col = if resp.hovered() {
+        Color32::from_rgb(0x55, 0x5c, 0x6b)
+    } else {
+        Color32::from_rgb(0x46, 0x4c, 0x59)
+    };
+    let bg = lerp_color(off_col, ACCENT, t);
+    ui.painter().rect_filled(rect, 12.0, bg);
+    let x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, t);
+    ui.painter()
+        .circle_filled(Pos2::new(x, rect.center().y), 9.0, Color32::WHITE);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
+}
+
+/// A shortcut drawn as key caps with a remove button. Returns true when ✕ is clicked.
+fn key_chip(ui: &mut Ui, combo: &str, level: u8) -> bool {
+    let border = match level {
+        2 => DANGER,
+        1 => theme::WARN,
+        _ => BORDER,
+    };
+    let mut removed = false;
+    Frame::new()
+        .fill(BG)
+        .stroke(Stroke::new(1.0_f32, border))
+        .corner_radius(8)
+        .inner_margin(Margin {
+            left: 6,
+            right: 4,
+            top: 3,
+            bottom: 3,
+        })
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let parts: Vec<&str> = combo.split('+').map(|p| p.trim()).collect();
+            for (i, p) in parts.iter().enumerate() {
+                if i > 0 {
+                    ui.label(RichText::new("+").color(MUTED).size(12.0));
+                }
+                Frame::new()
+                    .fill(CARD_HOVER)
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x4a, 0x51, 0x60)))
+                    .corner_radius(5)
+                    .inner_margin(Margin::symmetric(7, 2))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(*p).font(theme::bold(12.5)).color(TEXT));
+                    });
+            }
+            let (r, x) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+            let col = if x.hovered() { DANGER } else { MUTED };
+            if x.hovered() {
+                ui.painter()
+                    .rect_filled(r, 5.0, DANGER.linear_multiply(0.15));
+            }
+            let c = r.center();
+            let d = 4.0;
+            let st = Stroke::new(1.6_f32, col);
+            ui.painter()
+                .line_segment([c - Vec2::splat(d), c + Vec2::splat(d)], st);
+            ui.painter()
+                .line_segment([c + Vec2::new(d, -d), c + Vec2::new(-d, d)], st);
+            if x.on_hover_text("Remove this shortcut").clicked() {
+                removed = true;
+            }
+        });
+    removed
 }
 
 fn logo(ui: &Ui, r: Rect) {
@@ -725,7 +1109,7 @@ fn icon_repeat(p: &egui::Painter, r: Rect) {
 impl eframe::App for Home {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.status_checked.elapsed() > Duration::from_secs(2) {
-            self.status = config::load_status();
+            self.taken.clear();
             self.daemon_ok = ipc::daemon_running();
             self.status_checked = Instant::now();
             // pick up the last region saved by the daemon
@@ -748,7 +1132,10 @@ impl eframe::App for Home {
                     Tab::Capture => {
                         egui::ScrollArea::vertical()
                             .auto_shrink([false, false])
-                            .show(ui, |ui| self.capture_tab(ui));
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width() - 14.0);
+                                self.capture_tab(ui)
+                            });
                     }
                     Tab::Recent => self.recent_tab(ui),
                     Tab::Settings => self.settings_tab(ui),

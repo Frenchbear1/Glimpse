@@ -190,3 +190,37 @@ pub fn style_titlebar(cc: &eframe::CreationContext<'_>, rgb: u32) {
     #[cfg(not(windows))]
     let _ = (cc, rgb);
 }
+
+/// Is this combination already registered by another program (or Windows)?
+pub fn hotkey_taken(mods: u32, vk: u32) -> bool {
+    #[cfg(windows)]
+    return crate::win::keys::taken_by_other_app(mods, vk);
+    #[cfg(not(windows))]
+    {
+        let _ = (mods, vk);
+        false
+    }
+}
+
+pub fn start_recording(ctx: &eframe::egui::Context) {
+    #[cfg(windows)]
+    crate::win::keys::start_recording(ctx);
+    #[cfg(not(windows))]
+    let _ = ctx;
+}
+
+pub fn stop_recording() {
+    #[cfg(windows)]
+    crate::win::keys::stop_recording();
+}
+
+/// `Some(Some(combo))` when a combination was pressed, `Some(None)` when cancelled.
+pub fn take_recorded() -> Option<Option<String>> {
+    #[cfg(windows)]
+    return crate::win::keys::take_recorded().map(|r| match r {
+        crate::win::keys::Recorded::Combo(s) => Some(s),
+        crate::win::keys::Recorded::Cancelled => None,
+    });
+    #[cfg(not(windows))]
+    None
+}

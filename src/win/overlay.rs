@@ -620,8 +620,7 @@ pub fn select(
         };
         (*raw).hwnd = hwnd;
         let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(hwnd);
-        let _ = SetFocus(hwnd);
+        super::gdi::force_foreground(hwnd);
         let _ = InvalidateRect(hwnd, None, false);
 
         let mut msg = MSG::default();

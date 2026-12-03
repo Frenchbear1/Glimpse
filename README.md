@@ -56,6 +56,8 @@ Open the main window from the tray, then go to **Settings**. There you can:
 - turn the magnifier on or off
 - choose whether Glimpse starts with Windows
 
+> **Shortcuts:** each action can have any number of them. In Settings click **+ Add** and press the keys. Glimpse warns you right there if a combination clashes with another action, a well-known shortcut or another app. It catches keys with a low-level keyboard hook, so Print Screen works even when Windows or another tool has claimed it.
+
 > **Print Screen doesn't work?** Windows 11 uses Print Screen for the Snipping Tool by default. To free it up, go to *Settings › Accessibility › Keyboard* and turn off **"Use the Print screen key to open screen capture"**, or choose different keys in Glimpse's settings. Glimpse tells you when a hotkey is taken.
 
 ## Command line
