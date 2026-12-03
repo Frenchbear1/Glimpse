@@ -17,6 +17,7 @@ pub enum Action {
     Home = 6,
     OpenFolder = 7,
     Quit = 8,
+    Bar = 9,
 }
 
 #[allow(dead_code)]
@@ -31,6 +32,7 @@ impl Action {
             6 => Action::Home,
             7 => Action::OpenFolder,
             8 => Action::Quit,
+            9 => Action::Bar,
             _ => return None,
         })
     }
@@ -45,6 +47,7 @@ impl Action {
             Action::Home => "Open",
             Action::OpenFolder => "Open folder",
             Action::Quit => "Quit",
+            Action::Bar => "Capture bar",
         }
     }
 }

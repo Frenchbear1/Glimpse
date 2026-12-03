@@ -64,7 +64,7 @@ fn tray_data(hwnd: HWND, icon: HICON) -> NOTIFYICONDATAW {
         hIcon: icon,
         ..Default::default()
     };
-    let tip = wide("Glimpse — click to capture, right-click for more");
+    let tip = wide("Glimpse — click for the capture bar, right-click for more");
     for (i, c) in tip.iter().take(nid.szTip.len() - 1).enumerate() {
         nid.szTip[i] = *c;
     }
@@ -81,6 +81,7 @@ fn add_tray(hwnd: HWND, icon: HICON) {
 fn register_hotkeys(hwnd: HWND, cfg: &Config) {
     let mut status = Status::default();
     let list = [
+        (Action::Bar, &cfg.hotkey_bar),
         (Action::Smart, &cfg.hotkey_smart),
         (Action::Scroll, &cfg.hotkey_scroll),
         (Action::Full, &cfg.hotkey_full),
@@ -172,7 +173,7 @@ fn show_menu(hwnd: HWND) {
         item(menu, Action::OpenFolder as usize, "Open screenshots folder");
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         item(menu, Action::Quit as usize, "Quit");
-        let _ = SetMenuDefaultItem(menu, Action::Smart as u32, 0);
+        let _ = SetMenuDefaultItem(menu, Action::Bar as u32, 0);
 
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
@@ -284,6 +285,7 @@ pub fn run() {
             })
         });
         add_tray(hwnd, icon);
+        super::bar::init(hwnd);
         register_hotkeys(hwnd, &config::load());
 
         let mut msg = MSG::default();
@@ -306,6 +308,10 @@ pub fn run() {
 fn run_action(hwnd: HWND, a: Action, delay_ms: u64) {
     let mut cfg = config::load();
     match a {
+        Action::Bar => {
+            super::bar::toggle();
+            return;
+        }
         Action::Home => {
             ipc::spawn_self(&["--home"]);
             return;
@@ -326,6 +332,7 @@ fn run_action(hwnd: HWND, a: Action, delay_ms: u64) {
         _ => {}
     }
 
+    super::bar::hide();
     if delay_ms > 0 && delay_ms < 1000 {
         sleep_pump(delay_ms);
     } else if delay_ms >= 1000 {

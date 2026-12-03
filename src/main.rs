@@ -8,8 +8,9 @@
 //!   glimpse.exe --daemon       → tray service only (used for "start with Windows")
 //!   glimpse.exe --home         → main window
 //!   glimpse.exe --edit <file>  → editor for an image / capture
-//!   glimpse.exe --capture smart|scroll|full|all|last [--delay <s>]
+//!   glimpse.exe --capture bar|smart|scroll|full|all|last [--delay <s>]
 
+mod barui;
 mod config;
 mod editor;
 mod export;
@@ -56,6 +57,7 @@ fn main() {
                 Some("full") => ipc::Action::Full,
                 Some("all") => ipc::Action::AllScreens,
                 Some("last") => ipc::Action::LastRegion,
+                Some("bar") => ipc::Action::Bar,
                 _ => ipc::Action::Smart,
             };
             let delay = arg_value(&args, "--delay")

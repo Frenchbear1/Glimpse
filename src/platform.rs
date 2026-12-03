@@ -159,3 +159,34 @@ pub fn set_autostart(on: bool) {
     #[cfg(not(windows))]
     let _ = on;
 }
+
+/// Makes the native title bar match the app (dark, same colour as the top of the window),
+/// so the window looks like one piece instead of having a white strip on top. Windows 11.
+pub fn style_titlebar(cc: &eframe::CreationContext<'_>, rgb: u32) {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows::Win32::Foundation::{BOOL, COLORREF, HWND};
+        use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
+        let Ok(h) = cc.window_handle() else { return };
+        let RawWindowHandle::Win32(w) = h.as_raw() else {
+            return;
+        };
+        let hwnd = HWND(w.hwnd.get() as *mut std::ffi::c_void);
+        let bgr = |c: u32| COLORREF(((c >> 16) & 0xff) | (c & 0xff00) | ((c & 0xff) << 16));
+        unsafe {
+            let dark = BOOL(1);
+            let set = |attr: i32, v: *const std::ffi::c_void, n: u32| {
+                let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(attr), v, n);
+            };
+            set(20, &dark as *const _ as _, 4); // DWMWA_USE_IMMERSIVE_DARK_MODE
+            let cap = bgr(rgb);
+            set(35, &cap as *const _ as _, 4); // DWMWA_CAPTION_COLOR
+            set(34, &cap as *const _ as _, 4); // DWMWA_BORDER_COLOR
+            let text = bgr(0x9AA0AB);
+            set(36, &text as *const _ as _, 4); // DWMWA_TEXT_COLOR
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (cc, rgb);
+}

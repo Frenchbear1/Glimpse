@@ -105,6 +105,7 @@ pub struct Editor {
     origin: Vec2,
     need_fit: bool,
     canvas: Rect,
+    actions_w: f32,
     hover_px: Option<(i32, i32)>,
 
     drag: Drag,
@@ -170,6 +171,7 @@ impl Editor {
             origin: Vec2::ZERO,
             need_fit: true,
             canvas: Rect::NOTHING,
+            actions_w: 380.0,
             hover_px: None,
             drag: Drag::None,
             crop: None,
@@ -543,150 +545,175 @@ impl Editor {
     }
 
     fn toolbar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            for &(t, tip, _) in TOOLS {
-                if Self::tool_button(ui, t, self.tool == t, tip).clicked() {
-                    self.select_tool(t);
-                }
+        // Actions stay pinned on the right; tools wrap onto a second row when the window is narrow.
+        ui.horizontal_top(|ui| {
+            let tools_w = (ui.available_width() - self.actions_w - 16.0).max(120.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(tools_w, 0.0),
+                Layout::left_to_right(Align::Center).with_main_wrap(true),
+                |ui| {
+                    ui.set_max_width(tools_w);
+                    self.toolbar_tools(ui);
+                },
+            );
+            let w = ui
+                .with_layout(Layout::right_to_left(Align::Min), |ui| {
+                    self.toolbar_actions(ui, ctx);
+                    ui.min_rect().width()
+                })
+                .inner;
+            if (w - self.actions_w).abs() > 0.5 {
+                self.actions_w = w;
+                ctx.request_repaint();
             }
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(6.0);
-            ui.spacing_mut().item_spacing.x = 4.0;
-            for c in PALETTE {
-                let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-                let sel = self.color[..3] == c[..3];
-                let center = rect.center();
-                if sel {
-                    ui.painter()
-                        .circle_stroke(center, 10.0, Stroke::new(2.0_f32, Color32::WHITE));
-                } else if resp.hovered() {
-                    ui.painter()
-                        .circle_stroke(center, 10.0, Stroke::new(1.0_f32, MUTED));
-                }
-                ui.painter().circle_filled(center, 7.0, c32(c));
-                if c == [0xFF, 0xFF, 0xFF, 255] || c == [0x16, 0x16, 0x1a, 255] {
-                    ui.painter()
-                        .circle_stroke(center, 7.0, Stroke::new(1.0_f32, BORDER));
-                }
-                if resp.clicked() {
-                    self.color = c;
-                }
-            }
-            let mut c = c32(self.color);
-            if egui::color_picker::color_edit_button_srgba(
-                ui,
-                &mut c,
-                egui::color_picker::Alpha::Opaque,
-            )
-            .on_hover_text("Custom colour")
-            .changed()
-            {
-                self.color = [c.r(), c.g(), c.b(), 255];
-            }
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(4.0);
-            ui.spacing_mut().item_spacing.x = 6.0;
-            match self.tool {
-                Tool::Text => {
-                    ui.label(egui::RichText::new("Size").color(MUTED));
-                    ui.add(
-                        egui::Slider::new(&mut self.text_size, 10.0..=160.0)
-                            .integer()
-                            .show_value(true),
-                    );
-                }
-                Tool::Pan | Tool::Crop | Tool::Picker | Tool::Highlight => {}
-                _ => {
-                    let label = if self.tool == Tool::Pixelate {
-                        "Block"
-                    } else {
-                        "Size"
-                    };
-                    ui.label(egui::RichText::new(label).color(MUTED));
-                    ui.add(
-                        egui::Slider::new(&mut self.width, 1.0..=40.0)
-                            .integer()
-                            .show_value(true),
-                    );
-                    if matches!(self.tool, Tool::Rect | Tool::Ellipse) {
-                        ui.toggle_value(&mut self.fill, "Fill");
-                    }
-                }
-            }
+        });
+    }
 
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.menu_button("More", |ui| {
-                    ui.set_min_width(220.0);
-                    if ui.button("New capture").clicked() {
-                        ui.close_menu();
-                        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-                        crate::ipc::send(crate::ipc::Action::Smart, 350);
-                    }
-                    if ui.button("Open image…  (Ctrl+O)").clicked() {
-                        ui.close_menu();
-                        self.open_image();
-                    }
-                    ui.separator();
-                    if ui.button("Trim empty borders").clicked() {
-                        ui.close_menu();
-                        self.auto_trim();
-                    }
-                    if ui.button("Copy and close").clicked() {
-                        ui.close_menu();
-                        let img = self.export();
-                        let _ = crate::export::copy_to_clipboard(&img);
-                        self.allow_close = true;
-                        ctx.send_viewport_cmd(ViewportCommand::Close);
-                    }
-                    ui.separator();
-                    if let Some(p) = self.save_path.clone() {
-                        if ui.button("Show in folder").clicked() {
-                            ui.close_menu();
-                            crate::platform::show_in_folder(&p);
-                        }
-                    }
-                    if ui.button("Open screenshots folder").clicked() {
-                        ui.close_menu();
-                        crate::platform::open_folder(&self.cfg.save_dir);
-                    }
-                });
-                if ui
-                    .button("Save as…")
-                    .on_hover_text("Ctrl+Shift+S")
-                    .clicked()
-                {
-                    self.save(ctx, true);
+    fn toolbar_tools(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        for &(t, tip, _) in TOOLS {
+            if Self::tool_button(ui, t, self.tool == t, tip).clicked() {
+                self.select_tool(t);
+            }
+        }
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(6.0);
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for c in PALETTE {
+            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+            let sel = self.color[..3] == c[..3];
+            let center = rect.center();
+            if sel {
+                ui.painter()
+                    .circle_stroke(center, 10.0, Stroke::new(2.0_f32, Color32::WHITE));
+            } else if resp.hovered() {
+                ui.painter()
+                    .circle_stroke(center, 10.0, Stroke::new(1.0_f32, MUTED));
+            }
+            ui.painter().circle_filled(center, 7.0, c32(c));
+            if c == [0xFF, 0xFF, 0xFF, 255] || c == [0x16, 0x16, 0x1a, 255] {
+                ui.painter()
+                    .circle_stroke(center, 7.0, Stroke::new(1.0_f32, BORDER));
+            }
+            if resp.clicked() {
+                self.color = c;
+            }
+        }
+        let mut c = c32(self.color);
+        if egui::color_picker::color_edit_button_srgba(
+            ui,
+            &mut c,
+            egui::color_picker::Alpha::Opaque,
+        )
+        .on_hover_text("Custom colour")
+        .changed()
+        {
+            self.color = [c.r(), c.g(), c.b(), 255];
+        }
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(4.0);
+        ui.spacing_mut().item_spacing.x = 6.0;
+        match self.tool {
+            Tool::Text => {
+                ui.label(egui::RichText::new("Size").color(MUTED));
+                ui.add(
+                    egui::Slider::new(&mut self.text_size, 10.0..=160.0)
+                        .integer()
+                        .show_value(true),
+                );
+            }
+            Tool::Pan | Tool::Crop | Tool::Picker | Tool::Highlight => {}
+            _ => {
+                let label = if self.tool == Tool::Pixelate {
+                    "Block"
+                } else {
+                    "Size"
+                };
+                ui.label(egui::RichText::new(label).color(MUTED));
+                ui.add(
+                    egui::Slider::new(&mut self.width, 1.0..=40.0)
+                        .integer()
+                        .show_value(true),
+                );
+                if matches!(self.tool, Tool::Rect | Tool::Ellipse) {
+                    ui.toggle_value(&mut self.fill, "Fill");
                 }
-                if theme::primary_button(ui, "Save")
-                    .on_hover_text("Ctrl+S")
-                    .clicked()
-                {
-                    self.save(ctx, false);
+            }
+        }
+    }
+
+    fn toolbar_actions(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.menu_button("More", |ui| {
+                ui.set_min_width(220.0);
+                if ui.button("New capture").clicked() {
+                    ui.close_menu();
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                    crate::ipc::send(crate::ipc::Action::Smart, 350);
                 }
-                if ui.button("Copy").on_hover_text("Ctrl+C").clicked() {
-                    self.copy(ctx);
+                if ui.button("Open image…  (Ctrl+O)").clicked() {
+                    ui.close_menu();
+                    self.open_image();
                 }
-                ui.add_space(6.0);
-                if ui
-                    .add_enabled(self.hi + 1 < self.history.len(), egui::Button::new("Redo"))
-                    .on_hover_text("Ctrl+Y")
-                    .clicked()
-                {
-                    self.redo();
+                ui.separator();
+                if ui.button("Trim empty borders").clicked() {
+                    ui.close_menu();
+                    self.auto_trim();
                 }
-                if ui
-                    .add_enabled(self.hi > 0, egui::Button::new("Undo"))
-                    .on_hover_text("Ctrl+Z")
-                    .clicked()
-                {
-                    self.undo();
+                if ui.button("Copy and close").clicked() {
+                    ui.close_menu();
+                    let img = self.export();
+                    let _ = crate::export::copy_to_clipboard(&img);
+                    self.allow_close = true;
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+                ui.separator();
+                if let Some(p) = self.save_path.clone() {
+                    if ui.button("Show in folder").clicked() {
+                        ui.close_menu();
+                        crate::platform::show_in_folder(&p);
+                    }
+                }
+                if ui.button("Open screenshots folder").clicked() {
+                    ui.close_menu();
+                    crate::platform::open_folder(&self.cfg.save_dir);
                 }
             });
-        });
+            if ui
+                .button("Save as…")
+                .on_hover_text("Ctrl+Shift+S")
+                .clicked()
+            {
+                self.save(ctx, true);
+            }
+            if theme::primary_button(ui, "Save")
+                .on_hover_text("Ctrl+S")
+                .clicked()
+            {
+                self.save(ctx, false);
+            }
+            if ui.button("Copy").on_hover_text("Ctrl+C").clicked() {
+                self.copy(ctx);
+            }
+            ui.add_space(6.0);
+            if ui
+                .add_enabled(self.hi + 1 < self.history.len(), egui::Button::new("Redo"))
+                .on_hover_text("Ctrl+Y")
+                .clicked()
+            {
+                self.redo();
+            }
+            if ui
+                .add_enabled(self.hi > 0, egui::Button::new("Undo"))
+                .on_hover_text("Ctrl+Z")
+                .clicked()
+            {
+                self.undo();
+            }
+        }
     }
 
     fn select_tool(&mut self, t: Tool) {
@@ -1614,6 +1641,7 @@ pub fn run(path: Option<PathBuf>, saved: Option<PathBuf>) {
         opts,
         Box::new(move |cc| {
             theme::apply(&cc.egui_ctx);
+            crate::platform::style_titlebar(cc, 0x1c1f26);
             Ok(Box::new(Editor::new(img, saved)))
         }),
     );

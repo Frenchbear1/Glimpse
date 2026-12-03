@@ -88,7 +88,7 @@ impl Fonts {
             FontVec::try_from_vec(data).expect("built-in font")
         };
         let regular = load(&[
-            r"C:\Windows\Fonts\segoeuisb.ttf",
+            r"C:\Windows\Fonts\seguisb.ttf",
             r"C:\Windows\Fonts\segoeui.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         ])

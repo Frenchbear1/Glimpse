@@ -17,9 +17,18 @@ impl Format {
     }
 }
 
+pub const CONFIG_VERSION: u32 = 2;
+
+fn zero() -> u32 {
+    0
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    #[serde(default = "zero")]
+    pub version: u32,
+
     pub save_dir: PathBuf,
     pub format: Format,
     pub jpeg_quality: u8,
@@ -29,6 +38,8 @@ pub struct Config {
     pub after_save: bool,
     pub after_editor: bool,
 
+    /// Opens the floating capture bar.
+    pub hotkey_bar: String,
     pub hotkey_smart: String,
     pub hotkey_scroll: String,
     pub hotkey_full: String,
@@ -43,6 +54,8 @@ pub struct Config {
 
     pub show_magnifier: bool,
     pub last_region: Option<Rect>,
+    /// Where the floating bar was last dragged to (window top-left, physical px).
+    pub bar_pos: Option<(i32, i32)>,
 }
 
 impl Default for Config {
@@ -51,13 +64,15 @@ impl Default for Config {
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
         Self {
+            version: CONFIG_VERSION,
             save_dir: pics.join("Glimpse"),
             format: Format::Png,
             jpeg_quality: 92,
             after_copy: true,
             after_save: true,
             after_editor: true,
-            hotkey_smart: "PrintScreen".into(),
+            hotkey_bar: "PrintScreen".into(),
+            hotkey_smart: String::new(),
             hotkey_scroll: "Ctrl+PrintScreen".into(),
             hotkey_full: "Shift+PrintScreen".into(),
             hotkey_last: "Ctrl+Shift+PrintScreen".into(),
@@ -67,6 +82,7 @@ impl Default for Config {
             scroll_settle_ms: 120,
             show_magnifier: true,
             last_region: None,
+            bar_pos: None,
         }
     }
 }
@@ -88,10 +104,23 @@ fn status_path() -> PathBuf {
 }
 
 pub fn load() -> Config {
-    std::fs::read_to_string(config_path())
+    let mut cfg: Config = std::fs::read_to_string(config_path())
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if cfg.version < CONFIG_VERSION {
+        // v2: PrintScreen now opens the capture bar instead of capturing directly.
+        if cfg
+            .hotkey_smart
+            .trim()
+            .eq_ignore_ascii_case(cfg.hotkey_bar.trim())
+        {
+            cfg.hotkey_smart.clear();
+        }
+        cfg.version = CONFIG_VERSION;
+        save(&cfg);
+    }
+    cfg
 }
 
 pub fn save(cfg: &Config) {

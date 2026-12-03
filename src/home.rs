@@ -272,8 +272,38 @@ impl Home {
                 });
             ui.add_space(10.0);
         }
+        // The capture bar is the main way in; show how to open it.
+        Frame::new()
+            .fill(ACCENT.linear_multiply(0.12))
+            .stroke(Stroke::new(1.0_f32, ACCENT.linear_multiply(0.45)))
+            .corner_radius(10)
+            .inner_margin(Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let hk = self.cfg.hotkey_bar.trim();
+                    if hk.is_empty() {
+                        ui.label("The capture bar has no hotkey — set one in Settings.");
+                    } else {
+                        ui.label("Press");
+                        ui.label(
+                            RichText::new(format!(" {hk} "))
+                                .font(theme::bold(13.5))
+                                .background_color(BG),
+                        );
+                        ui.label("anywhere to open the floating capture bar.");
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if theme::primary_button(ui, "Show capture bar").clicked() {
+                            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                            ipc::send(Action::Bar, 0);
+                        }
+                    });
+                });
+            });
+        ui.add_space(12.0);
         let gap = 14.0;
-        let w = ((ui.available_width() - gap) / 2.0).floor();
+        let w = ((ui.available_width() - gap - 14.0) / 2.0).floor();
         let size = Vec2::new(w, 150.0);
         let cfg = self.cfg.clone();
         let mut action = None;
@@ -507,6 +537,7 @@ impl Home {
                 ui.label(RichText::new("Type a combination like Ctrl+Shift+S, Alt+F1 or PrintScreen. Leave empty to disable.").color(MUTED).small());
                 egui::Grid::new("hk").num_columns(3).spacing([12.0, 8.0]).show(ui, |ui| {
                     for (label, v) in [
+                        ("Open the capture bar", &mut self.cfg.hotkey_bar),
                         ("Window or region", &mut self.cfg.hotkey_smart),
                         ("Scrolling capture", &mut self.cfg.hotkey_scroll),
                         ("Full screen", &mut self.cfg.hotkey_full),
@@ -748,6 +779,7 @@ pub fn run() {
         opts,
         Box::new(|cc| {
             theme::apply(&cc.egui_ctx);
+            crate::platform::style_titlebar(cc, 0x1c1f26);
             Ok(Box::new(Home::new()))
         }),
     );

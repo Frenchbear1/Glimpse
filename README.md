@@ -14,14 +14,21 @@ On first run it opens the main window and puts an icon in the system tray.
 
 ## What it does
 
+Press **PrintScreen** (or your own hotkey) anywhere and the **capture bar** pops up at the top of the screen:
+**Select · Scrolling · Screen · All screens · Last area · Delay · ⚙ Settings · ✕**.
+You can drag the bar by any empty spot and it remembers where you left it. It closes on Esc or when you click elsewhere.
+Keys 1–5 pick a mode, `D` cycles the delay and `Enter` starts a normal selection. The gear opens the full window with recent captures and settings.
+
+Each mode can also have its own direct hotkey:
+
 | Capture | Default hotkey | How |
 |---|---|---|
-| **Window or region** | `PrintScreen` | The screen freezes and dims. Hover to highlight a window and click to grab it, or drag any area. A magnifier shows exact pixels and colour codes. |
+| **Window or region** | *(off — set one in Settings)* | The screen freezes and dims. Hover to highlight a window and click to grab it, or drag any area. A magnifier shows exact pixels and colour codes. |
 | **Scrolling capture** | `Ctrl+PrintScreen` | Click inside the part that scrolls (a web page, chat, PDF, code editor…). Glimpse scrolls it for you and stitches everything into one tall image. |
 | **Full screen** | `Shift+PrintScreen` | The monitor under your mouse. |
 | **Repeat last region** | `Ctrl+Shift+PrintScreen` | The same area as last time, which is handy for before/after shots. |
 
-Also available: all monitors at once, and delayed captures of 3, 5 or 10 s (from the tray menu or the main window). Left-click the tray icon to capture straight away.
+Also available: all monitors at once, and delayed captures of 3, 5 or 10 s (from the tray menu or the main window). Left-click the tray icon to open the capture bar.
 
 ### How the scrolling capture works
 - **It finds the scrolling area on its own.** It compares frames to work out which part of the window moves. Fixed headers, browser toolbars, sticky nav bars, sidebars and footers are left out, so they aren't repeated down the image. You can turn this off in Settings to keep the window frame.
