@@ -83,6 +83,7 @@ unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 });
                 if let Some(a) = hit {
                     if held.insert(vk) {
+                        crate::config::log(&format!("shortcut {:?} pressed", a));
                         // first press (not auto-repeat)
                         let t = HWND(TARGET.load(Ordering::Relaxed) as *mut _);
                         let _ = PostMessageW(t, WM_APP_ACTION, WPARAM(a as usize), LPARAM(0));

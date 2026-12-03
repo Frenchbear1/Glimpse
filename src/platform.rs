@@ -224,3 +224,15 @@ pub fn take_recorded() -> Option<Option<String>> {
     #[cfg(not(windows))]
     None
 }
+
+/// Is a Windows key held right now? (egui doesn't report it as a modifier.)
+pub fn win_key_down() -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        let d = |v: VIRTUAL_KEY| (GetAsyncKeyState(v.0 as i32) as u16 & 0x8000) != 0;
+        d(VK_LWIN) || d(VK_RWIN)
+    }
+    #[cfg(not(windows))]
+    false
+}

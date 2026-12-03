@@ -516,7 +516,7 @@ impl Home {
 
     fn settings_tab(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        self.poll_recording();
+        self.poll_recording(&ctx);
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -692,10 +692,64 @@ impl Home {
             });
     }
 
-    fn poll_recording(&mut self) {
+    fn poll_recording(&mut self, ctx: &egui::Context) {
         let Some(a) = self.recording else { return };
-        if let Some(r) = crate::platform::take_recorded() {
+        // Two independent listeners: the window's own key events (works whenever Glimpse has
+        // focus) and the system keyboard hook (needed for Print Screen and Win combos, which
+        // the window never receives). Whichever reports first wins.
+        let mut result: Option<Option<String>> = crate::platform::take_recorded();
+        if result.is_none() {
+            let win = crate::platform::win_key_down();
+            ctx.input(|i| {
+                for e in &i.events {
+                    if std::env::var("GLIMPSE_DEBUG").is_ok() {
+                        eprintln!("rec event: {e:?}");
+                    }
+                    let r = match e {
+                        egui::Event::Copy => Some(Some("Ctrl+C".to_string())),
+                        egui::Event::Cut => Some(Some("Ctrl+X".to_string())),
+                        egui::Event::Paste(_) => Some(Some("Ctrl+V".to_string())),
+                        egui::Event::Key {
+                            key,
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                            ..
+                        } => {
+                            if *key == egui::Key::Escape && !modifiers.any() {
+                                Some(None)
+                            } else {
+                                egui_key_name(*key).map(|name| {
+                                    let mut s = String::new();
+                                    if modifiers.ctrl {
+                                        s.push_str("Ctrl+");
+                                    }
+                                    if modifiers.alt {
+                                        s.push_str("Alt+");
+                                    }
+                                    if modifiers.shift {
+                                        s.push_str("Shift+");
+                                    }
+                                    if win {
+                                        s.push_str("Win+");
+                                    }
+                                    s.push_str(&name);
+                                    Some(s)
+                                })
+                            }
+                        }
+                        _ => None,
+                    };
+                    if r.is_some() {
+                        result = r;
+                        break;
+                    }
+                }
+            });
+        }
+        if let Some(r) = result {
             self.recording = None;
+            crate::platform::stop_recording();
             ipc::pause_hotkeys(false);
             if let Some(combo) = r {
                 if let Some(list) = self.cfg.hotkeys.list_mut(a) {
@@ -1178,4 +1232,43 @@ pub fn run() {
             Ok(Box::new(Home::new()))
         }),
     );
+}
+
+/// Name of an egui key in Glimpse's shortcut syntax (None for keys that can't be bound).
+fn egui_key_name(k: egui::Key) -> Option<String> {
+    use egui::Key::*;
+    let n = k.name();
+    Some(match k {
+        A | B | C | D | E | F | G | H | I | J | K | L | M | N | O | P | Q | R | S | T | U | V
+        | W | X | Y | Z => n.to_string(),
+        Num0 | Num1 | Num2 | Num3 | Num4 | Num5 | Num6 | Num7 | Num8 | Num9 => n.to_string(),
+        F1 | F2 | F3 | F4 | F5 | F6 | F7 | F8 | F9 | F10 | F11 | F12 | F13 | F14 | F15 | F16
+        | F17 | F18 | F19 | F20 => n.to_string(),
+        Space => "Space".into(),
+        Tab => "Tab".into(),
+        Enter => "Enter".into(),
+        Backspace => "Backspace".into(),
+        Insert => "Insert".into(),
+        Delete => "Delete".into(),
+        Home => "Home".into(),
+        End => "End".into(),
+        PageUp => "PageUp".into(),
+        PageDown => "PageDown".into(),
+        ArrowLeft => "Left".into(),
+        ArrowRight => "Right".into(),
+        ArrowUp => "Up".into(),
+        ArrowDown => "Down".into(),
+        Minus => "-".into(),
+        Equals | Plus => "=".into(),
+        Comma => ",".into(),
+        Period => ".".into(),
+        Slash => "/".into(),
+        Semicolon => ";".into(),
+        Backtick => "`".into(),
+        OpenBracket => "[".into(),
+        CloseBracket => "]".into(),
+        Backslash => "\\".into(),
+        Quote => "'".into(),
+        _ => return None,
+    })
 }

@@ -226,3 +226,27 @@ pub fn save(cfg: &Config) {
         let _ = std::fs::write(config_path(), s);
     }
 }
+
+/// Appends a line to %APPDATA%\\Glimpse\\log.txt (kept small) – for diagnosing hooks etc.
+pub fn log(msg: &str) {
+    use std::io::Write;
+    let p = app_dir().join("log.txt");
+    if std::fs::metadata(&p)
+        .map(|m| m.len() > 256 * 1024)
+        .unwrap_or(false)
+    {
+        let _ = std::fs::remove_file(&p);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(p)
+    {
+        let _ = writeln!(
+            f,
+            "{} [{}] {msg}",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            std::process::id()
+        );
+    }
+}
