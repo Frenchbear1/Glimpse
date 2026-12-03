@@ -4,5 +4,6 @@ pub mod daemon;
 pub mod gdi;
 pub mod hud;
 pub mod keys;
+pub mod notify;
 pub mod overlay;
 pub mod scroll;

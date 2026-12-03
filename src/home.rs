@@ -530,18 +530,26 @@ impl Home {
                 section(ui, "After a capture", "Any combination of these.", |ui| {
                     row(
                         ui,
-                        "Open in the editor",
-                        "Annotate, crop, then copy or save.",
+                        "Copy to the clipboard",
+                        "Ready to paste the moment the capture closes.",
                         |ui| {
-                            toggle(ui, &mut self.cfg.after_editor);
+                            toggle(ui, &mut self.cfg.after_copy);
                         },
                     );
                     row(
                         ui,
-                        "Copy to the clipboard",
-                        "Paste it straight into a chat or document.",
+                        "Show a notification",
+                        "A preview pops up in the corner with Edit and Delete buttons, and stays in the notification panel.",
                         |ui| {
-                            toggle(ui, &mut self.cfg.after_copy);
+                            toggle(ui, &mut self.cfg.after_notify);
+                        },
+                    );
+                    row(
+                        ui,
+                        "Open the editor straight away",
+                        "Skips the notification and goes right to annotating.",
+                        |ui| {
+                            toggle(ui, &mut self.cfg.after_editor);
                         },
                     );
                     row(

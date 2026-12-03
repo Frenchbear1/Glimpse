@@ -17,7 +17,7 @@ impl Format {
     }
 }
 
-pub const CONFIG_VERSION: u32 = 3;
+pub const CONFIG_VERSION: u32 = 4;
 
 fn zero() -> u32 {
     0
@@ -37,6 +37,8 @@ pub struct Config {
     pub after_copy: bool,
     pub after_save: bool,
     pub after_editor: bool,
+    /// Windows notification with a preview and Edit / Delete buttons.
+    pub after_notify: bool,
 
     /// Keyboard shortcuts (any number per action).
     pub hotkeys: Hotkeys,
@@ -139,7 +141,8 @@ impl Default for Config {
             jpeg_quality: 92,
             after_copy: true,
             after_save: true,
-            after_editor: true,
+            after_editor: false,
+            after_notify: true,
             hotkeys: Hotkeys::default(),
             old_bar: None,
             old_smart: None,
@@ -174,7 +177,13 @@ pub fn load() -> Config {
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
-    if cfg.version < CONFIG_VERSION {
+    if cfg.version < 4 {
+        // v4: captures go straight to the clipboard with a notification instead of the editor.
+        cfg.after_editor = false;
+        cfg.after_notify = true;
+        cfg.after_copy = true;
+    }
+    if cfg.version < 3 {
         // v2 made PrintScreen open the bar; v3 allows several shortcuts per action.
         let one = |s: &Option<String>| -> Option<Vec<String>> {
             s.as_ref().map(|s| {

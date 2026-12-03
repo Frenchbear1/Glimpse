@@ -266,6 +266,7 @@ pub fn run() {
             })
         });
         add_tray(hwnd, icon);
+        super::notify::register();
         super::bar::init(hwnd);
         super::keys::set_bindings(&config::load());
         super::keys::start(hwnd);
@@ -395,36 +396,39 @@ fn run_action(hwnd: HWND, a: Action, delay_ms: u64) {
 
 fn deliver(img: RgbaImage, cfg: &Config) {
     let img = Arc::new(img);
-    let mut saved: Option<std::path::PathBuf> = None;
-    let mut jobs = Vec::new();
-    if cfg.after_save {
-        let path = crate::export::next_path(cfg);
-        saved = Some(path.clone());
-        let im = img.clone();
-        let q = cfg.jpeg_quality;
-        jobs.push(std::thread::spawn(move || {
-            let _ = crate::export::save(&im, &path, q);
-        }));
-    }
+    // The clipboard comes first so it's ready the instant the capture closes.
     if cfg.after_copy {
-        let im = img.clone();
-        jobs.push(std::thread::spawn(move || {
-            let _ = crate::export::copy_to_clipboard(&im);
-        }));
+        if let Err(e) = crate::export::copy_to_clipboard(&img) {
+            Hud::new().flash(&format!("⚠  Couldn't copy: {e}"), monitor_at_cursor(), 1800);
+        }
     }
+    // A file is needed for saving and for the notification's Edit / Delete buttons.
+    let file: Option<std::path::PathBuf> = if cfg.after_save {
+        Some(crate::export::next_path(cfg))
+    } else if cfg.after_notify {
+        let dir = std::env::temp_dir().join("Glimpse");
+        let _ = std::fs::create_dir_all(&dir);
+        Some(dir.join(format!(
+            "Capture {}.png",
+            chrono::Local::now().format("%Y-%m-%d %H-%M-%S")
+        )))
+    } else {
+        None
+    };
     if cfg.after_editor {
         let tmp = crate::rawimg::temp_path();
         if crate::rawimg::write_raw(&tmp, &img).is_ok() {
-            let tmp_s = tmp.to_string_lossy().to_string();
-            let mut args = vec!["--edit".to_string(), tmp_s];
-            if let Some(p) = &saved {
+            let mut args = vec!["--edit".to_string(), tmp.to_string_lossy().to_string()];
+            if let (true, Some(p)) = (cfg.after_save, &file) {
                 args.push("--saved".into());
                 args.push(p.to_string_lossy().to_string());
             }
             let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
             ipc::spawn_self(&refs);
         }
-    } else {
+    }
+    let notify = cfg.after_notify && !cfg.after_editor;
+    if !notify && !cfg.after_editor {
         let msg = match (cfg.after_copy, cfg.after_save) {
             (true, true) => "✓  Copied and saved",
             (true, false) => "✓  Copied to clipboard",
@@ -433,6 +437,24 @@ fn deliver(img: RgbaImage, cfg: &Config) {
         };
         Hud::new().flash(msg, monitor_at_cursor(), 1100);
     }
-    // Saving / copying finish in the background.
-    drop(jobs);
+    // Save + notify in the background so the next capture is never held up.
+    if let Some(path) = file {
+        let q = cfg.jpeg_quality;
+        let (copied, saved) = (cfg.after_copy, cfg.after_save);
+        std::thread::spawn(move || {
+            if crate::export::save(&img, &path, q).is_err() {
+                return;
+            }
+            if notify {
+                let preview = super::notify::write_preview(&img);
+                let _ = super::notify::show_capture(
+                    &path,
+                    preview.as_deref(),
+                    img.dimensions(),
+                    copied,
+                    saved,
+                );
+            }
+        });
+    }
 }

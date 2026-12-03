@@ -37,8 +37,11 @@ Also available: all monitors at once, and delayed captures of 3, 5 or 10 s (from
 - **It knows when to stop.** It stops at the end of the page, when you press **Esc**, or when you move the mouse. It can scroll to the top first, and it has a height limit you can set.
 - The progress pill shown during capture never appears in your screenshots.
 
+### After a capture
+The image goes straight to your **clipboard** and is saved to your screenshots folder. A Windows notification pops up in the corner with a preview and **Edit** / **Delete** buttons (click the preview itself to edit). It also stays in the notification panel. You can change all of this in Settings, including opening the editor right away instead.
+
 ### The editor
-Every capture opens in the editor, which has these tools:
+The editor (opened from **Edit** in the notification) has these tools:
 **arrow, rectangle, ellipse, line, pen, highlighter, text, pixelate/redact, numbered steps, colour picker, crop, trim empty borders.**
 It also has unlimited undo/redo (`Ctrl+Z` / `Ctrl+Y`), `Ctrl+C` to copy, `Ctrl+S` to save, and `Ctrl+Shift+S` for Save as (PNG or JPEG). Zoom with `Ctrl+wheel`, pan with `Space+drag` or the middle mouse button, and hold `Shift` for straight lines and perfect squares.
 Each tool has a single-letter shortcut (`A` arrow, `R` rectangle, `T` text, `B` pixelate, `C` crop…).

@@ -65,6 +65,8 @@ fn main() {
                 .unwrap_or(0);
             ipc::send(a, delay * 1000);
         }
+        #[cfg(windows)]
+        Some(u) if u.starts_with("glimpse:") => win::notify::handle_url(u),
         Some(p) if !p.starts_with("--") && std::path::Path::new(p).is_file() => {
             // "Open with Glimpse" on an image file.
             editor::run(Some(PathBuf::from(p)), None);
