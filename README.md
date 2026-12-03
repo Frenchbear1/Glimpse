@@ -16,7 +16,7 @@ On first run it opens the main window and puts an icon in the system tray.
 
 Press **PrintScreen** (or your own hotkey) anywhere and the **capture bar** pops up at the top of the screen:
 **Select · Scrolling · Screen · All screens · Last area · Delay · ⚙ Settings · ✕**.
-You can drag the bar by any empty spot and it remembers where you left it. It closes on Esc or when you click elsewhere.
+You can drag the bar by any empty spot and it remembers where you left it. It stays on top of every window until you press Esc, click ×, press the hotkey again or start a capture.
 Keys 1–5 pick a mode, `D` cycles the delay and `Enter` starts a normal selection. The gear opens the full window with recent captures and settings.
 
 Each mode can also have its own direct hotkey:
