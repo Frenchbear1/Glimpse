@@ -20,8 +20,22 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
-    Smart,
+    /// Drag a rectangle. A plain click does nothing.
+    Region,
+    /// Hover a window, click to capture it.
+    Window,
+    /// Hover any UI element (button, panel, image…), click to capture it.
+    Element,
+    /// Click inside the area that scrolls (or drag a region).
     Scroll,
+}
+
+/// How the overlay ended.
+pub enum Outcome {
+    Selected(Selection),
+    Cancelled,
+    /// The capture bar asked for something else instead (e.g. full screen, or a delay).
+    Switch(crate::ipc::Action, u32),
 }
 
 #[derive(Clone, Debug)]
@@ -33,6 +47,7 @@ pub struct Selection {
     /// Where the user clicked (virtual-desktop coordinates) – used as the scroll point.
     pub click: (i32, i32),
     pub is_region: bool,
+    pub mode: Mode,
 }
 
 struct Dib {
@@ -100,9 +115,14 @@ struct State {
     hover: Option<usize>,
     last_bounds: Vec<Rect>,
     result: Option<Selection>,
+    switch: Option<(crate::ipc::Action, u32)>,
     done: bool,
     font: HFONT,
     font_small: HFONT,
+    finder: Option<super::element::Finder>,
+    /// Element chain under the cursor (client coords), outermost first.
+    chain: Vec<super::element::Elem>,
+    level: usize,
 }
 
 thread_local! {
@@ -122,7 +142,9 @@ struct Decor {
 impl State {
     fn accent(&self) -> u32 {
         match self.mode {
-            Mode::Smart => 0x4F8CFF,
+            Mode::Region => 0x4F8CFF,
+            Mode::Window => 0x4F8CFF,
+            Mode::Element => 0x34C759,
             Mode::Scroll => 0xFF9F1C,
         }
     }
@@ -141,7 +163,59 @@ impl State {
 
     fn update_hover(&mut self) {
         let (x, y) = self.cursor;
+        if self.mode == Mode::Region {
+            self.hover = None;
+            return;
+        }
         self.hover = self.wins.iter().position(|(_, r)| r.contains(x, y));
+        if self.mode == Mode::Element {
+            // Keep showing the current element while the new lookup runs, if still inside it.
+            let inside = self.chain.last().is_some_and(|e| e.rect.contains(x, y));
+            if !inside {
+                self.chain.clear();
+            }
+            if let Some(i) = self.hover {
+                let hwnd = self.wins[i].0;
+                if self.finder.is_none() {
+                    self.finder = Some(super::element::Finder::start(self.hwnd));
+                }
+                let (ox, oy) = self.origin;
+                if let Some(f) = self.finder.as_mut() {
+                    f.request((x + ox, y + oy), hwnd);
+                }
+            }
+        }
+    }
+
+    fn element_ready(&mut self) {
+        let Some(f) = self.finder.as_ref() else {
+            return;
+        };
+        let Some(((px, py), chain)) = f.take() else {
+            return;
+        };
+        let (ox, oy) = self.origin;
+        let client = self.client();
+        let chain: Vec<super::element::Elem> = chain
+            .into_iter()
+            .filter_map(|e| {
+                e.rect
+                    .offset(-ox, -oy)
+                    .intersect(&client)
+                    .map(|r| super::element::Elem {
+                        rect: r,
+                        kind: e.kind,
+                    })
+            })
+            .collect();
+        let (cx, cy) = self.cursor;
+        // Ignore stale answers for a spot the mouse has already left.
+        let still = chain.last().is_some_and(|e| e.rect.contains(cx, cy))
+            || ((px - ox - cx).abs() < 3 && (py - oy - cy).abs() < 3);
+        if still && !chain.is_empty() {
+            self.level = chain.len() - 1;
+            self.chain = chain;
+        }
     }
 
     fn sel(&self) -> Option<Rect> {
@@ -150,7 +224,22 @@ impl State {
             let (x1, y1) = self.cursor;
             return Rect::from_points(x0, y0, x1, y1).intersect(&self.client());
         }
+        if self.mode == Mode::Element {
+            if let Some(e) = self.chain.get(self.level) {
+                return Some(e.rect);
+            }
+        }
         self.hover.map(|i| self.wins[i].1)
+    }
+
+    fn sel_kind(&self) -> Option<&str> {
+        if self.dragging || self.mode != Mode::Element {
+            return None;
+        }
+        self.chain
+            .get(self.level)
+            .map(|e| e.kind.as_str())
+            .filter(|k| !k.is_empty())
     }
 
     unsafe fn text_size(&self, f: HFONT, s: &str) -> (i32, i32) {
@@ -168,19 +257,25 @@ impl State {
         let mon = self.monitor_of(cx, cy);
 
         let hint_text = match self.mode {
-            Mode::Smart => "Click a window   •   Drag a region   •   Space: whole screen   •   Esc: cancel",
+            Mode::Region => "Drag to select an area   •   Space: whole screen   •   Esc: cancel",
+            Mode::Window => "Click a window   •   or drag an area   •   Esc: cancel",
+            Mode::Element => "Click an element   •   Scroll the wheel for bigger / smaller parts   •   Esc: cancel",
             Mode::Scroll => "Scrolling capture — click inside the area to scroll (or drag a region)   •   Esc: cancel",
         };
         let (tw, th) = self.text_size(self.font_small, hint_text);
         let hw = tw + 40;
         let hh = th + 18;
+        // Bottom of the screen: the capture bar may be sitting at the top.
         let hint = (
-            Rect::new(mon.x + (mon.w - hw) / 2, mon.y + 26, hw, hh),
+            Rect::new(mon.x + (mon.w - hw) / 2, mon.bottom() - hh - 70, hw, hh),
             hint_text.to_string(),
         );
 
         let label = self.sel().map(|s| {
-            let txt = format!("{} × {}", s.w, s.h);
+            let txt = match self.sel_kind() {
+                Some(k) => format!("{k}  ·  {} × {}", s.w, s.h),
+                None => format!("{} × {}", s.w, s.h),
+            };
             let (tw, th) = self.text_size(self.font, &txt);
             let lw = tw + 22;
             let lh = th + 10;
@@ -224,7 +319,26 @@ impl State {
         if let Some(s) = self.sel() {
             v.push(s.inflate(4));
         }
+        if let Some((a, b)) = self.guides() {
+            v.push(a);
+            v.push(b);
+        }
         v
+    }
+
+    /// Crosshair lines across the monitor in Region mode (before dragging).
+    fn guides(&self) -> Option<(Rect, Rect)> {
+        if self.mode != Mode::Region || self.dragging {
+            return None;
+        }
+        let (cx, cy) = self.cursor;
+        let m = self.monitor_of(cx, cy);
+        Some((Rect::new(m.x, cy, m.w, 1), Rect::new(cx, m.y, 1, m.h)))
+    }
+
+    unsafe fn invalidate_all(&mut self) {
+        let _ = InvalidateRect(self.hwnd, None, false);
+        self.last_bounds = self.bounds();
     }
 
     unsafe fn invalidate(&mut self) {
@@ -313,6 +427,10 @@ impl State {
             self.fill(Rect::new(s.x - t, s.y, t, s.h), accent);
             self.fill(Rect::new(s.right(), s.y, t, s.h), accent);
         }
+        if let Some((a, b)) = self.guides() {
+            self.fill(a, 0x6E9BFF);
+            self.fill(b, 0x6E9BFF);
+        }
         let d = self.decor();
         self.pill(d.hint.0, 0x1c1f24, d.hint.0.h);
         self.text(d.hint.0, &d.hint.1, self.font_small, 0xE8EAED);
@@ -376,6 +494,7 @@ impl State {
             hwnd,
             click: (click.0 + ox, click.1 + oy),
             is_region,
+            mode: self.mode,
         });
         self.done = true;
     }
@@ -443,15 +562,44 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 st.invalidate();
             } else {
                 st.down = None;
-                st.update_hover();
-                if let Some(i) = st.hover {
-                    let (h, r) = st.wins[i];
-                    st.finish(r, Some(h), false);
-                } else {
-                    let m = st.monitor_of(st.cursor.0, st.cursor.1);
-                    st.finish(m, None, false);
+                match st.mode {
+                    // A plain click in Region mode is almost always a slip: ignore it.
+                    Mode::Region => {}
+                    Mode::Element => {
+                        let h = st.hover.map(|i| st.wins[i].0);
+                        if let Some(r) = st.sel() {
+                            st.finish(r, h, false);
+                        }
+                    }
+                    Mode::Window | Mode::Scroll => {
+                        st.update_hover();
+                        if let Some(i) = st.hover {
+                            let (h, r) = st.wins[i];
+                            st.finish(r, Some(h), false);
+                        } else {
+                            let m = st.monitor_of(st.cursor.0, st.cursor.1);
+                            st.finish(m, None, false);
+                        }
+                    }
                 }
             }
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            if st.mode == Mode::Element && !st.chain.is_empty() {
+                let delta = ((wp.0 >> 16) & 0xffff) as i16;
+                if delta > 0 && st.level > 0 {
+                    st.level -= 1; // bigger: the parent
+                } else if delta < 0 && st.level + 1 < st.chain.len() {
+                    st.level += 1; // smaller: back towards the innermost
+                }
+                st.invalidate();
+            }
+            LRESULT(0)
+        }
+        super::element::WM_ELEMENT_READY => {
+            st.element_ready();
+            st.invalidate();
             LRESULT(0)
         }
         WM_RBUTTONUP => {
@@ -472,6 +620,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
             match vk {
                 VK_ESCAPE => st.done = true,
+                VK_1 | VK_2 | VK_3 | VK_4 => {
+                    let m = match vk {
+                        VK_1 => Mode::Region,
+                        VK_2 => Mode::Window,
+                        VK_3 => Mode::Element,
+                        _ => Mode::Scroll,
+                    };
+                    st.mode = m;
+                    st.dragging = false;
+                    st.down = None;
+                    st.chain.clear();
+                    st.update_hover();
+                    st.invalidate_all();
+                    super::bar::refresh();
+                }
                 VK_SPACE => {
                     let m = st.monitor_of(st.cursor.0, st.cursor.1);
                     st.finish(m, None, false);
@@ -519,7 +682,70 @@ pub fn select(
     wins: &[WinInfo],
     mode: Mode,
     magnifier: bool,
-) -> Option<Selection> {
+    on_shown: impl FnOnce(),
+) -> Outcome {
+    select_inner(shot, vr, wins, mode, magnifier, on_shown).unwrap_or(Outcome::Cancelled)
+}
+
+/// Is the selection overlay on screen right now?
+pub fn is_active() -> bool {
+    !STATE.with(|s| s.get()).is_null()
+}
+
+pub fn active_mode() -> Option<Mode> {
+    let p = STATE.with(|s| s.get());
+    (!p.is_null()).then(|| unsafe { (*p).mode })
+}
+
+/// Switches the running overlay to another tool (from the capture bar).
+pub fn set_mode(m: Mode) {
+    let p = STATE.with(|s| s.get());
+    if p.is_null() {
+        return;
+    }
+    unsafe {
+        let st = &mut *p;
+        if st.mode != m {
+            st.mode = m;
+            st.dragging = false;
+            st.down = None;
+            st.chain.clear();
+            st.update_hover();
+            st.invalidate_all();
+        }
+    }
+}
+
+/// Ends the overlay so the daemon runs `a` instead (after `delay_ms`).
+pub fn switch_to(a: crate::ipc::Action, delay_ms: u32) {
+    let p = STATE.with(|s| s.get());
+    if !p.is_null() {
+        unsafe {
+            (*p).switch = Some((a, delay_ms));
+            (*p).done = true;
+            let _ = PostMessageW((*p).hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+pub fn cancel() {
+    let p = STATE.with(|s| s.get());
+    if !p.is_null() {
+        unsafe {
+            (*p).done = true;
+            let _ = PostMessageW((*p).hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+fn select_inner(
+    shot: &RgbaImage,
+    vr: Rect,
+    wins: &[WinInfo],
+    mode: Mode,
+    magnifier: bool,
+    on_shown: impl FnOnce(),
+) -> Option<Outcome> {
     unsafe {
         let hinst = GetModuleHandleW(None).ok()?;
         let wc = WNDCLASSEXW {
@@ -590,11 +816,14 @@ pub fn select(
             hover: None,
             last_bounds: Vec::new(),
             result: None,
+            switch: None,
             done: false,
             font: font(18, 600),
             font_small: font(15, 500),
+            finder: None,
+            chain: Vec::new(),
+            level: 0,
         });
-        st.update_hover();
         // Paint the frozen frame into the back buffer once.
         let _ = BitBlt(st.back.dc, 0, 0, w, h, st.dim.dc, 0, 0, SRCCOPY);
         let raw: *mut State = &mut *st;
@@ -619,9 +848,11 @@ pub fn select(
             return None;
         };
         (*raw).hwnd = hwnd;
+        (*raw).update_hover();
         let _ = ShowWindow(hwnd, SW_SHOW);
         super::gdi::force_foreground(hwnd);
         let _ = InvalidateRect(hwnd, None, false);
+        on_shown();
 
         let mut msg = MSG::default();
         while !std::ptr::read_volatile(&(*raw).done) {
@@ -640,6 +871,13 @@ pub fn select(
         STATE.with(|s| s.set(std::ptr::null_mut()));
         let _ = DeleteObject(st.font);
         let _ = DeleteObject(st.font_small);
-        st.result.take()
+        st.finder = None;
+        Some(if let Some((a, d)) = st.switch.take() {
+            Outcome::Switch(a, d)
+        } else if let Some(sel) = st.result.take() {
+            Outcome::Selected(sel)
+        } else {
+            Outcome::Cancelled
+        })
     }
 }

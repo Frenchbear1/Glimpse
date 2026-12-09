@@ -20,6 +20,7 @@ mod hotkey;
 mod icon;
 mod ipc;
 mod platform;
+mod popupui;
 mod rawimg;
 mod render;
 mod stitch;

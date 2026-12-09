@@ -21,6 +21,9 @@ pub enum Action {
     OpenFolder = 7,
     Quit = 8,
     Bar = 9,
+    Window = 10,
+    Element = 11,
+    TestPopup = 12,
 }
 
 #[allow(dead_code)]
@@ -36,13 +39,19 @@ impl Action {
             7 => Action::OpenFolder,
             8 => Action::Quit,
             9 => Action::Bar,
+            10 => Action::Window,
+            11 => Action::Element,
+            12 => Action::TestPopup,
             _ => return None,
         })
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Action::Smart => "Window / region",
+            Action::Smart => "Region",
+            Action::Window => "Window",
+            Action::Element => "Element",
+            Action::TestPopup => "Preview popup",
             Action::Scroll => "Scrolling capture",
             Action::Full => "Full screen",
             Action::AllScreens => "All monitors",

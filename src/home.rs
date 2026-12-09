@@ -299,7 +299,17 @@ impl Home {
                                 .font(theme::bold(13.5))
                                 .background_color(BG),
                         );
-                        ui.label("anywhere to open the floating capture bar.");
+                        match self.cfg.bar_starts {
+                            crate::config::StartTool::BarOnly => {
+                                ui.label("anywhere to open the floating capture bar.");
+                            }
+                            t => {
+                                ui.label(format!(
+                                    "to start {} — the bar on top lets you switch tools.",
+                                    t.label()
+                                ));
+                            }
+                        }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if theme::primary_button(ui, "Show capture bar").clicked() {
@@ -311,54 +321,84 @@ impl Home {
             });
         ui.add_space(12.0);
         let gap = 14.0;
-        let w = ((ui.available_width() - gap) / 2.0).floor();
+        let w = ((ui.available_width() - gap * 2.0) / 3.0).floor();
         let size = Vec2::new(w, 150.0);
         let cfg = self.cfg.clone();
         let mut action = None;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            if Self::card(ui, size, "Window or region", "Hover to pick a window, or drag any area. A magnifier helps you land on the exact pixel.", &cfg.hotkeys.first(Action::Smart), icon_region) {
-                action = Some(Action::Smart);
-            }
-            if Self::card(ui, size, "Scrolling capture", "Click inside a page, chat or document — Glimpse scrolls it and stitches the whole thing into one image.", &cfg.hotkeys.first(Action::Scroll), icon_scroll) {
-                action = Some(Action::Scroll);
-            }
-        });
-        ui.add_space(gap - 8.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            if Self::card(
-                ui,
-                size,
+        let has_last = cfg.last_region.is_some();
+        type Icon = fn(&egui::Painter, Rect);
+        let cards: [(Action, &str, &str, Icon); 6] = [
+            (
+                Action::Smart,
+                "Region",
+                "Drag out any area. A magnifier helps you hit the exact pixel.",
+                icon_region,
+            ),
+            (
+                Action::Window,
+                "Window",
+                "Hover a window and click it.",
+                icon_window,
+            ),
+            (
+                Action::Element,
+                "Element",
+                "Any button, panel, image or list item in any app. Scroll to grow or shrink.",
+                icon_element,
+            ),
+            (
+                Action::Scroll,
+                "Scrolling",
+                "Click inside a page, chat or document — it scrolls and stitches it all.",
+                icon_scroll,
+            ),
+            (
+                Action::Full,
                 "Full screen",
                 "The whole monitor your mouse is on.",
-                &cfg.hotkeys.first(Action::Full),
                 icon_screen,
-            ) {
-                action = Some(Action::Full);
-            }
-            let has_last = cfg.last_region.is_some();
-            let (t, d, hk) = if has_last {
+            ),
+            if has_last {
                 (
-                    "Repeat last region",
-                    "Capture the exact same area again — great for before/after shots.",
-                    cfg.hotkeys.first(Action::LastRegion),
+                    Action::LastRegion,
+                    "Last region",
+                    "The exact same area again — great for before/after.",
+                    icon_repeat as Icon,
                 )
             } else {
                 (
+                    Action::AllScreens,
                     "All monitors",
                     "Every connected display in one image.",
-                    String::new(),
+                    icon_repeat as Icon,
                 )
-            };
-            if Self::card(ui, size, t, d, &hk, icon_repeat) {
-                action = Some(if has_last {
-                    Action::LastRegion
-                } else {
-                    Action::AllScreens
-                });
-            }
-        });
+            },
+        ];
+        for row in cards.chunks(3) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (a, t, d, icon) in row {
+                    let hk = cfg.hotkeys.first(*a);
+                    let fav = cfg.bar_starts.action() == Some(*a);
+                    let hk = if fav {
+                        let bar = cfg.hotkeys.first(Action::Bar);
+                        if hk.is_empty() {
+                            bar
+                        } else if bar.is_empty() {
+                            hk
+                        } else {
+                            format!("{bar} / {hk}")
+                        }
+                    } else {
+                        hk
+                    };
+                    if Self::card(ui, size, t, d, &hk, icon) {
+                        action = Some(*a);
+                    }
+                }
+            });
+            ui.add_space(gap - 8.0);
+        }
         if let Some(a) = action {
             self.capture(&ctx, a);
         }
@@ -529,6 +569,26 @@ impl Home {
                 "Give any action as many shortcuts as you like. Click + Add, then press the keys.",
                 |ui| self.shortcuts_ui(ui, &ctx),
             );
+                section(
+                    ui,
+                    "Print Screen",
+                    "What the capture-bar shortcut does. The bar stays on top while you select, so you can always switch tools there.",
+                    |ui| {
+                        row(ui, "Starts", "Your favourite tool opens right away.", |ui| {
+                            for t in crate::config::StartTool::ALL.iter().rev() {
+                                ui.selectable_value(&mut self.cfg.bar_starts, *t, t.label());
+                            }
+                        });
+                        row(
+                            ui,
+                            "Show the bar while selecting",
+                            "Click another tool in the bar (or press 1–4) to switch mid-selection.",
+                            |ui| {
+                                toggle(ui, &mut self.cfg.bar_during_capture);
+                            },
+                        );
+                    },
+                );
                 section(ui, "After a capture", "Any combination of these.", |ui| {
                     row(
                         ui,
@@ -538,20 +598,15 @@ impl Home {
                             toggle(ui, &mut self.cfg.after_copy);
                         },
                     );
+                    row(ui, "Play a sound", "A quick camera-shutter click.", |ui| {
+                        toggle(ui, &mut self.cfg.sound);
+                    });
                     row(
                         ui,
-                        "Show a notification",
-                        "A preview pops up in the corner with Edit and Delete buttons, and stays in the notification panel.",
+                        "Show the capture popup",
+                        "A small card with a preview and Edit / Delete buttons. Set it up below.",
                         |ui| {
-                            toggle(ui, &mut self.cfg.after_notify);
-                        },
-                    );
-                    row(
-                        ui,
-                        "Open the editor straight away",
-                        "Skips the notification and goes right to annotating.",
-                        |ui| {
-                            toggle(ui, &mut self.cfg.after_editor);
+                            toggle(ui, &mut self.cfg.popup.enabled);
                         },
                     );
                     row(
@@ -562,7 +617,88 @@ impl Home {
                             toggle(ui, &mut self.cfg.after_save);
                         },
                     );
+                    row(
+                        ui,
+                        "Open the editor straight away",
+                        "Skips the popup and goes right to annotating.",
+                        |ui| {
+                            toggle(ui, &mut self.cfg.after_editor);
+                        },
+                    );
+                    row(
+                        ui,
+                        "Also send a Windows notification",
+                        "Goes to the Windows notification panel too (Focus Assist can hide these).",
+                        |ui| {
+                            toggle(ui, &mut self.cfg.after_notify);
+                        },
+                    );
                 });
+                if self.cfg.popup.enabled {
+                    let ctx2 = ctx.clone();
+                    section(ui, "Capture popup", "How the popup looks and where it shows up.", |ui| {
+                        use crate::config::{Corner, PopupSize};
+                        row(ui, "Position", "Where on the screen it appears.", |ui| {
+                            ui.vertical(|ui| {
+                                for line in [
+                                    [Corner::TopLeft, Corner::TopCenter, Corner::TopRight],
+                                    [Corner::BottomLeft, Corner::BottomCenter, Corner::BottomRight],
+                                ] {
+                                    ui.horizontal(|ui| {
+                                        for c in line {
+                                            let sel = self.cfg.popup.corner == c;
+                                            if ui
+                                                .add_sized([110.0, 28.0], egui::SelectableLabel::new(sel, c.label()))
+                                                .clicked()
+                                            {
+                                                self.cfg.popup.corner = c;
+                                            }
+                                        }
+                                    });
+                                }
+                            });
+                        });
+                        row(ui, "Size", "", |ui| {
+                            ui.selectable_value(&mut self.cfg.popup.size, PopupSize::Large, "Large");
+                            ui.selectable_value(&mut self.cfg.popup.size, PopupSize::Medium, "Medium");
+                            ui.selectable_value(&mut self.cfg.popup.size, PopupSize::Small, "Small");
+                        });
+                        let mut forever = self.cfg.popup.seconds == 0;
+                        row(
+                            ui,
+                            "Time on screen",
+                            "The countdown pauses while your mouse is over it.",
+                            |ui| {
+                                ui.label(RichText::new("until I close it").color(MUTED));
+                                if toggle(ui, &mut forever).changed() {
+                                    self.cfg.popup.seconds = if forever { 0 } else { 6 };
+                                }
+                                if !forever {
+                                    ui.add_space(8.0);
+                                    ui.add(egui::Slider::new(&mut self.cfg.popup.seconds, 2..=30).suffix(" s"));
+                                }
+                            },
+                        );
+                        row(ui, "Show the preview", "A thumbnail of what you captured.", |ui| {
+                            toggle(ui, &mut self.cfg.popup.show_preview);
+                        });
+                        row(ui, "Show size and file name", "", |ui| {
+                            toggle(ui, &mut self.cfg.popup.show_info);
+                        });
+                        row(ui, "Buttons", "Clicking the preview always opens the editor.", |ui| {
+                            ui.toggle_value(&mut self.cfg.popup.btn_folder, "Show in folder");
+                            ui.toggle_value(&mut self.cfg.popup.btn_delete, "Delete");
+                            ui.toggle_value(&mut self.cfg.popup.btn_edit, "Edit");
+                        });
+                        row(ui, "Try it", "Shows the popup with these settings.", |ui| {
+                            if theme::primary_button(ui, "Preview popup").clicked() {
+                                self.apply_changes();
+                                ipc::send(Action::TestPopup, 0);
+                                ctx2.request_repaint();
+                            }
+                        });
+                    });
+                }
                 section(ui, "Saving", "", |ui| {
                     row(ui, "Screenshots folder", "", |ui| {
                         if ui.button("Browse…").clicked() {
@@ -1128,6 +1264,39 @@ fn corners(p: &egui::Painter, r: Rect, st: Stroke) {
 fn icon_region(p: &egui::Painter, r: Rect) {
     corners(p, r, Stroke::new(2.4_f32, Color32::WHITE));
     p.rect_filled(r.shrink(r.width() * 0.3), 2.0, Color32::WHITE);
+}
+
+fn icon_window(p: &egui::Painter, r: Rect) {
+    let st = Stroke::new(2.2_f32, Color32::WHITE);
+    let w = r.shrink2(Vec2::new(0.0, r.height() * 0.1));
+    p.rect_stroke(w, 3.0, st, StrokeKind::Middle);
+    let y = w.min.y + w.height() * 0.28;
+    p.line_segment([Pos2::new(w.min.x, y), Pos2::new(w.max.x, y)], st);
+}
+
+fn icon_element(p: &egui::Painter, r: Rect) {
+    let st = Stroke::new(2.0_f32, Color32::WHITE);
+    let b = Rect::from_min_max(r.min, r.min + r.size() * 0.72);
+    for seg in [
+        [b.left_top(), b.right_top()],
+        [b.right_top(), b.right_bottom()],
+        [b.right_bottom(), b.left_bottom()],
+        [b.left_bottom(), b.left_top()],
+    ] {
+        p.extend(egui::Shape::dashed_line(&seg, st, 4.0, 3.0));
+    }
+    let o = r.min + r.size() * 0.42;
+    let k = r.width() * 0.58;
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            o,
+            o + Vec2::new(k * 0.95, k * 0.42),
+            o + Vec2::new(k * 0.45, k * 0.55),
+            o + Vec2::new(k * 0.32, k * 0.98),
+        ],
+        Color32::WHITE,
+        Stroke::NONE,
+    ));
 }
 
 fn icon_scroll(p: &egui::Painter, r: Rect) {

@@ -9,6 +9,8 @@ pub struct View<'a> {
     pub pressed: Option<usize>,
     pub delay: u32,
     pub last_enabled: bool,
+    /// The tool currently running (highlighted while selecting).
+    pub active: Option<Item>,
     pub fonts: &'a Fonts,
 }
 
@@ -17,6 +19,8 @@ pub enum Item {
     Grip,
     Sep,
     Select,
+    Window,
+    Element,
     Scroll,
     Screen,
     All,
@@ -28,11 +32,13 @@ pub enum Item {
 
 pub const ITEMS: &[(Item, f32)] = &[
     (Item::Grip, 26.0),
-    (Item::Select, 72.0),
-    (Item::Scroll, 72.0),
-    (Item::Screen, 72.0),
-    (Item::All, 72.0),
-    (Item::Last, 72.0),
+    (Item::Select, 66.0),
+    (Item::Window, 66.0),
+    (Item::Element, 66.0),
+    (Item::Scroll, 70.0),
+    (Item::Screen, 66.0),
+    (Item::All, 74.0),
+    (Item::Last, 70.0),
     (Item::Sep, 13.0),
     (Item::Delay, 76.0),
     (Item::Sep, 13.0),
@@ -245,6 +251,34 @@ fn draw_icon(ico: &mut Ico, it: Item) {
             }
             ico.rect(-0.3, -0.3, 0.3, 0.3, 0.12, true);
         }
+        Item::Window => {
+            ico.rect(-0.95, -0.8, 0.95, 0.8, 0.14, false);
+            ico.poly(&[(-0.95, -0.38), (0.95, -0.38)], false);
+            ico.dot(-0.68, -0.59, 0.09);
+            ico.dot(-0.42, -0.59, 0.09);
+        }
+        Item::Element => {
+            // a dashed box with a pointer clicking it
+            for (a, b) in [
+                ((-0.95, -0.8), (-0.45, -0.8)),
+                ((-0.15, -0.8), (0.35, -0.8)),
+                ((-0.95, -0.8), (-0.95, -0.3)),
+                ((-0.95, 0.0), (-0.95, 0.4)),
+                ((-0.95, 0.4), (-0.55, 0.4)),
+                ((0.55, -0.8), (0.55, -0.45)),
+            ] {
+                ico.poly(&[a, b], false);
+            }
+            ico.fill_poly(&[
+                (-0.2, -0.3),
+                (0.95, 0.3),
+                (0.38, 0.42),
+                (0.6, 0.95),
+                (0.36, 1.0),
+                (0.15, 0.52),
+                (-0.2, 0.85),
+            ]);
+        }
         Item::Scroll => {
             ico.rect(-0.62, -0.95, 0.62, 0.95, 0.18, false);
             ico.poly(&[(-0.3, -0.5), (0.3, -0.5)], false);
@@ -303,7 +337,9 @@ fn draw_icon(ico: &mut Ico, it: Item) {
 
 fn label(it: Item, delay: u32) -> String {
     match it {
-        Item::Select => "Select".into(),
+        Item::Select => "Region".into(),
+        Item::Window => "Window".into(),
+        Item::Element => "Element".into(),
         Item::Scroll => "Scrolling".into(),
         Item::Screen => "Screen".into(),
         Item::All => "All screens".into(),
@@ -373,6 +409,28 @@ pub fn render(st: &View) -> (Vec<u8>, i32, i32) {
         let enabled = it != Item::Last || st.last_enabled;
         let hovered = st.hover == Some(i) && enabled;
         let pressed = st.pressed == Some(i) && hovered;
+        if st.active == Some(it) && !hovered {
+            if let Some(p) = rrect(x + 2.0 * s, y, iw - 4.0 * s, ih, 10.0 * s) {
+                pm.fill_path(
+                    &p,
+                    &paint(38, 62, 110, 255),
+                    FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
+                let st2 = Stroke {
+                    width: 1.2 * s,
+                    ..Default::default()
+                };
+                pm.stroke_path(
+                    &p,
+                    &paint(79, 140, 255, 255),
+                    &st2,
+                    Transform::identity(),
+                    None,
+                );
+            }
+        }
         if hovered {
             let (r, g, b) = if it == Item::Close {
                 (200, 60, 60)
@@ -407,7 +465,7 @@ pub fn render(st: &View) -> (Vec<u8>, i32, i32) {
         let alpha = if enabled { 255 } else { 80 };
         let col = match it {
             Item::Grip => (120, 126, 138, 255),
-            Item::Select if !hovered => (120, 165, 255, 255),
+            _ if st.active == Some(it) => (150, 190, 255, 255),
             _ => (232, 234, 237, alpha),
         };
         let icon_only = matches!(it, Item::Settings | Item::Close | Item::Grip);
@@ -476,6 +534,7 @@ mod tests {
                 pressed: None,
                 delay: 3,
                 last_enabled: false,
+                active: Some(Item::Element),
                 fonts: &fonts,
             });
             assert_eq!(buf.len(), (w * h * 4) as usize);

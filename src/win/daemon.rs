@@ -360,7 +360,16 @@ fn run_action(hwnd: HWND, a: Action, delay_ms: u64) {
     let mut cfg = config::load();
     match a {
         Action::Bar => {
-            super::bar::toggle();
+            // Print Screen: start the favourite tool straight away (with the bar on top to
+            // switch), or just show the bar.
+            match cfg.bar_starts.action() {
+                Some(fav) if !super::bar::is_visible() => run_action(hwnd, fav, delay_ms),
+                _ => super::bar::toggle(),
+            }
+            return;
+        }
+        Action::TestPopup => {
+            super::popup::show_test(&cfg);
             return;
         }
         Action::Home => {
@@ -397,35 +406,46 @@ fn run_action(hwnd: HWND, a: Action, delay_ms: u64) {
         sleep_pump(150);
     }
 
+    let mut switch: Option<(Action, u32)> = None;
     let result: Result<Option<(RgbaImage, Option<Rect>)>, String> = (|| match a {
-        Action::Smart => {
+        Action::Smart | Action::Window | Action::Element | Action::Scroll => {
+            let mode = match a {
+                Action::Window => Mode::Window,
+                Action::Element => Mode::Element,
+                Action::Scroll => Mode::Scroll,
+                _ => Mode::Region,
+            };
             let vr = virtual_rect();
             let wins = list_windows();
             let shot = grab(vr).ok_or("Screen capture failed")?;
-            let Some(sel) = overlay::select(&shot, vr, &wins, Mode::Smart, cfg.show_magnifier)
-            else {
-                return Ok(None);
+            let with_bar = cfg.bar_during_capture;
+            let outcome = overlay::select(&shot, vr, &wins, mode, cfg.show_magnifier, || {
+                if with_bar {
+                    super::bar::show_over_overlay();
+                }
+            });
+            super::bar::hide();
+            let sel = match outcome {
+                overlay::Outcome::Selected(sel) => sel,
+                overlay::Outcome::Cancelled => return Ok(None),
+                overlay::Outcome::Switch(next, d) => {
+                    switch = Some((next, d));
+                    return Ok(None);
+                }
             };
+            if sel.mode == Mode::Scroll {
+                drop(shot);
+                sleep_pump(60);
+                return match scroll::run(&sel, &cfg)? {
+                    scroll::Outcome::Done(img) => Ok(Some((img, None))),
+                    scroll::Outcome::Cancelled => Ok(None),
+                };
+            }
             let r = sel.rect.offset(-vr.x, -vr.y);
             let img =
                 image::imageops::crop_imm(&shot, r.x as u32, r.y as u32, r.w as u32, r.h as u32)
                     .to_image();
             Ok(Some((img, sel.is_region.then_some(sel.rect))))
-        }
-        Action::Scroll => {
-            let vr = virtual_rect();
-            let wins = list_windows();
-            let shot = grab(vr).ok_or("Screen capture failed")?;
-            let Some(sel) = overlay::select(&shot, vr, &wins, Mode::Scroll, cfg.show_magnifier)
-            else {
-                return Ok(None);
-            };
-            drop(shot);
-            sleep_pump(60);
-            match scroll::run(&sel, &cfg)? {
-                scroll::Outcome::Done(img) => Ok(Some((img, None))),
-                scroll::Outcome::Cancelled => Ok(None),
-            }
         }
         Action::Full => {
             let m = monitor_at_cursor();
@@ -460,20 +480,33 @@ fn run_action(hwnd: HWND, a: Action, delay_ms: u64) {
         let mut msg = MSG::default();
         while PeekMessageW(&mut msg, hwnd, WM_APP_ACTION, WM_APP_ACTION, PM_REMOVE).as_bool() {}
     }
+    // The capture bar asked for a different capture while the overlay was open.
+    if let Some((next, d)) = switch {
+        run_action(hwnd, next, d as u64);
+    }
 }
 
 fn deliver(img: RgbaImage, cfg: &Config) {
     let img = Arc::new(img);
+    if cfg.sound {
+        super::popup::play_shutter();
+    }
     // The clipboard comes first so it's ready the instant the capture closes.
+    let mut clip_seq = None;
     if cfg.after_copy {
-        if let Err(e) = crate::export::copy_to_clipboard(&img) {
-            Hud::new().flash(&format!("⚠  Couldn't copy: {e}"), monitor_at_cursor(), 1800);
+        match crate::export::copy_to_clipboard(&img) {
+            Ok(()) => clip_seq = Some(super::popup::clipboard_seq()),
+            Err(e) => {
+                Hud::new().flash(&format!("⚠  Couldn't copy: {e}"), monitor_at_cursor(), 1800)
+            }
         }
     }
-    // A file is needed for saving and for the notification's Edit / Delete buttons.
+    let popup = cfg.popup.enabled && !cfg.after_editor;
+    let notify = cfg.after_notify && !cfg.after_editor;
+    // A file is needed for saving and for the popup's Edit / Delete / Folder buttons.
     let file: Option<std::path::PathBuf> = if cfg.after_save {
         Some(crate::export::next_path(cfg))
-    } else if cfg.after_notify {
+    } else if popup || notify {
         let dir = std::env::temp_dir().join("Glimpse");
         let _ = std::fs::create_dir_all(&dir);
         Some(dir.join(format!(
@@ -495,8 +528,16 @@ fn deliver(img: RgbaImage, cfg: &Config) {
             ipc::spawn_self(&refs);
         }
     }
-    let notify = cfg.after_notify && !cfg.after_editor;
-    if !notify && !cfg.after_editor {
+    if popup {
+        super::popup::show(
+            &img,
+            file.clone(),
+            cfg.after_save,
+            cfg.after_copy,
+            clip_seq,
+            &cfg.popup,
+        );
+    } else if !notify && !cfg.after_editor {
         let msg = match (cfg.after_copy, cfg.after_save) {
             (true, true) => "✓  Copied and saved",
             (true, false) => "✓  Copied to clipboard",
@@ -505,7 +546,7 @@ fn deliver(img: RgbaImage, cfg: &Config) {
         };
         Hud::new().flash(msg, monitor_at_cursor(), 1100);
     }
-    // Save + notify in the background so the next capture is never held up.
+    // Save (and the optional Windows notification) in the background.
     if let Some(path) = file {
         let q = cfg.jpeg_quality;
         let (copied, saved) = (cfg.after_copy, cfg.after_save);

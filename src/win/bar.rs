@@ -54,6 +54,7 @@ fn present(st: &State) {
         pressed: st.pressed,
         delay: st.delay,
         last_enabled: st.last_enabled,
+        active: super::overlay::active_mode().map(item_for_mode),
         fonts: &st.fonts,
     });
     unsafe {
@@ -143,7 +144,35 @@ pub fn toggle() {
     }
 }
 
+fn item_for_mode(m: super::overlay::Mode) -> Item {
+    use super::overlay::Mode;
+    match m {
+        Mode::Region => Item::Select,
+        Mode::Window => Item::Window,
+        Mode::Element => Item::Element,
+        Mode::Scroll => Item::Scroll,
+    }
+}
+
+/// Re-draws the bar (e.g. after the running tool changed).
+pub fn refresh() {
+    if let Some(s) = st() {
+        if is_visible() {
+            present(s);
+        }
+    }
+}
+
+/// Shows the bar on top of the selection overlay without taking keyboard focus from it.
+pub fn show_over_overlay() {
+    show_inner(false);
+}
+
 pub fn show() {
+    show_inner(true);
+}
+
+fn show_inner(activate: bool) {
     let Some(s) = st() else { return };
     let cfg = config::load();
     s.last_enabled = cfg.last_region.is_some();
@@ -176,14 +205,64 @@ pub fn show() {
             0,
             0,
             0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            SWP_NOMOVE
+                | SWP_NOSIZE
+                | SWP_SHOWWINDOW
+                | if activate {
+                    SET_WINDOW_POS_FLAGS(0)
+                } else {
+                    SWP_NOACTIVATE
+                },
         );
-        super::gdi::force_foreground(s.hwnd);
+        if activate {
+            super::gdi::force_foreground(s.hwnd);
+        }
     }
 }
 
 fn activate(st: &mut State, i: usize) {
     let it = ITEMS[i].0;
+    // While a selection is running, the bar switches tools instead of starting a new capture.
+    if super::overlay::is_active() {
+        use super::overlay::{self as ov, Mode};
+        let delay = st.delay * 1000;
+        let mode = match it {
+            Item::Select => Some(Mode::Region),
+            Item::Window => Some(Mode::Window),
+            Item::Element => Some(Mode::Element),
+            Item::Scroll => Some(Mode::Scroll),
+            _ => None,
+        };
+        match (it, mode) {
+            (_, Some(m)) if delay == 0 => {
+                ov::set_mode(m);
+                present(st);
+            }
+            (Item::Select, _) => ov::switch_to(Action::Smart, delay),
+            (Item::Window, _) => ov::switch_to(Action::Window, delay),
+            (Item::Element, _) => ov::switch_to(Action::Element, delay),
+            (Item::Scroll, _) => ov::switch_to(Action::Scroll, delay),
+            (Item::Screen, _) => ov::switch_to(Action::Full, delay.max(120)),
+            (Item::All, _) => ov::switch_to(Action::AllScreens, delay.max(120)),
+            (Item::Last, _) if st.last_enabled => ov::switch_to(Action::LastRegion, delay.max(120)),
+            (Item::Delay, _) => {
+                st.delay = match st.delay {
+                    0 => 3,
+                    3 => 5,
+                    5 => 10,
+                    _ => 0,
+                };
+                present(st);
+            }
+            (Item::Settings, _) => ov::switch_to(Action::Home, 0),
+            (Item::Close, _) => {
+                ov::cancel();
+                hide();
+            }
+            _ => {}
+        }
+        return;
+    }
     let delay_ms = if st.delay > 0 { st.delay * 1000 } else { 120 };
     let post = |a: Action, d: u32| unsafe {
         let _ = PostMessageW(
@@ -195,6 +274,8 @@ fn activate(st: &mut State, i: usize) {
     };
     match it {
         Item::Select => post(Action::Smart, delay_ms),
+        Item::Window => post(Action::Window, delay_ms),
+        Item::Element => post(Action::Element, delay_ms),
         Item::Scroll => post(Action::Scroll, delay_ms),
         Item::Screen => post(Action::Full, delay_ms),
         Item::All => post(Action::AllScreens, delay_ms),
@@ -296,10 +377,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     None
                 }
                 VK_RETURN | VK_1 => find(Item::Select),
-                VK_2 => find(Item::Scroll),
-                VK_3 => find(Item::Screen),
-                VK_4 => find(Item::All),
-                VK_5 => find(Item::Last),
+                VK_2 => find(Item::Window),
+                VK_3 => find(Item::Element),
+                VK_4 => find(Item::Scroll),
+                VK_5 => find(Item::Screen),
+                VK_6 => find(Item::All),
+                VK_7 => find(Item::Last),
                 VK_D => find(Item::Delay),
                 _ => None,
             };
@@ -307,6 +390,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 activate(st, i);
             }
             LRESULT(0)
+        }
+        WM_MOUSEACTIVATE => {
+            // Keep keyboard focus on the selection overlay while it's open.
+            if super::overlay::is_active() {
+                LRESULT(MA_NOACTIVATE as isize)
+            } else {
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
         }
         WM_ACTIVATE => {
             // Stay on top even when another window is clicked; only Esc / × / the hotkey close it.
@@ -371,6 +462,8 @@ pub fn init(daemon: HWND) {
         ) else {
             return;
         };
+        // Never appear in screenshots, even if it's on screen during a capture.
+        let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
         let state = Box::new(State {
             hwnd,
             daemon,

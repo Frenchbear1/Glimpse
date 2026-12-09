@@ -17,7 +17,7 @@ impl Format {
     }
 }
 
-pub const CONFIG_VERSION: u32 = 4;
+pub const CONFIG_VERSION: u32 = 5;
 
 fn zero() -> u32 {
     0
@@ -39,6 +39,14 @@ pub struct Config {
     pub after_editor: bool,
     /// Windows notification with a preview and Edit / Delete buttons.
     pub after_notify: bool,
+    /// Glimpse's own floating popup after a capture.
+    pub popup: Popup,
+    /// Camera-shutter sound after a capture.
+    pub sound: bool,
+    /// What the capture-bar shortcut (Print Screen) starts.
+    pub bar_starts: StartTool,
+    /// Keep the capture bar on top while selecting, so you can switch tools.
+    pub bar_during_capture: bool,
 
     /// Keyboard shortcuts (any number per action).
     pub hotkeys: Hotkeys,
@@ -68,11 +76,127 @@ pub struct Config {
     pub bar_pos: Option<(i32, i32)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StartTool {
+    /// Only show the bar; pick a tool there.
+    BarOnly,
+    Region,
+    Window,
+    Element,
+    Scroll,
+    Screen,
+}
+
+impl StartTool {
+    pub const ALL: [StartTool; 6] = [
+        StartTool::BarOnly,
+        StartTool::Region,
+        StartTool::Window,
+        StartTool::Element,
+        StartTool::Scroll,
+        StartTool::Screen,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            StartTool::BarOnly => "Just the bar",
+            StartTool::Region => "Region",
+            StartTool::Window => "Window",
+            StartTool::Element => "Element",
+            StartTool::Scroll => "Scrolling",
+            StartTool::Screen => "Full screen",
+        }
+    }
+    pub fn action(self) -> Option<crate::ipc::Action> {
+        use crate::ipc::Action;
+        Some(match self {
+            StartTool::BarOnly => return None,
+            StartTool::Region => Action::Smart,
+            StartTool::Window => Action::Window,
+            StartTool::Element => Action::Element,
+            StartTool::Scroll => Action::Scroll,
+            StartTool::Screen => Action::Full,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Corner {
+    BottomRight,
+    BottomCenter,
+    BottomLeft,
+    TopRight,
+    TopCenter,
+    TopLeft,
+}
+
+impl Corner {
+    pub fn label(self) -> &'static str {
+        match self {
+            Corner::BottomRight => "Bottom right",
+            Corner::BottomCenter => "Bottom centre",
+            Corner::BottomLeft => "Bottom left",
+            Corner::TopRight => "Top right",
+            Corner::TopCenter => "Top centre",
+            Corner::TopLeft => "Top left",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PopupSize {
+    Small,
+    Medium,
+    Large,
+}
+
+impl PopupSize {
+    pub fn width(self) -> f32 {
+        match self {
+            PopupSize::Small => 270.0,
+            PopupSize::Medium => 340.0,
+            PopupSize::Large => 430.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Popup {
+    pub enabled: bool,
+    pub corner: Corner,
+    pub size: PopupSize,
+    /// Seconds on screen (0 = until closed). The timer pauses while the mouse is over it.
+    pub seconds: u32,
+    pub show_preview: bool,
+    pub show_info: bool,
+    pub btn_edit: bool,
+    pub btn_delete: bool,
+    pub btn_folder: bool,
+}
+
+impl Default for Popup {
+    fn default() -> Self {
+        Popup {
+            enabled: true,
+            corner: Corner::BottomRight,
+            size: PopupSize::Medium,
+            seconds: 6,
+            show_preview: true,
+            show_info: true,
+            btn_edit: true,
+            btn_delete: true,
+            btn_folder: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Hotkeys {
     pub bar: Vec<String>,
     pub smart: Vec<String>,
+    pub window: Vec<String>,
+    pub element: Vec<String>,
     pub scroll: Vec<String>,
     pub full: Vec<String>,
     pub all: Vec<String>,
@@ -84,6 +208,8 @@ impl Default for Hotkeys {
         Hotkeys {
             bar: vec!["PrintScreen".into()],
             smart: vec![],
+            window: vec![],
+            element: vec![],
             scroll: vec!["Ctrl+PrintScreen".into()],
             full: vec!["Shift+PrintScreen".into()],
             all: vec![],
@@ -94,11 +220,13 @@ impl Default for Hotkeys {
 
 impl Hotkeys {
     /// (action, label, shortcuts) for every bindable action, in display order.
-    pub fn entries(&self) -> [(crate::ipc::Action, &'static str, &Vec<String>); 6] {
+    pub fn entries(&self) -> [(crate::ipc::Action, &'static str, &Vec<String>); 8] {
         use crate::ipc::Action::*;
         [
-            (Bar, "Open the capture bar", &self.bar),
-            (Smart, "Window or region", &self.smart),
+            (Bar, "Capture bar / favourite tool", &self.bar),
+            (Smart, "Region", &self.smart),
+            (Window, "Window", &self.window),
+            (Element, "Element", &self.element),
             (Scroll, "Scrolling capture", &self.scroll),
             (Full, "Full screen", &self.full),
             (AllScreens, "All monitors", &self.all),
@@ -111,6 +239,8 @@ impl Hotkeys {
         Some(match a {
             Bar => &mut self.bar,
             Smart => &mut self.smart,
+            Window => &mut self.window,
+            Element => &mut self.element,
             Scroll => &mut self.scroll,
             Full => &mut self.full,
             AllScreens => &mut self.all,
@@ -142,7 +272,11 @@ impl Default for Config {
             after_copy: true,
             after_save: true,
             after_editor: false,
-            after_notify: true,
+            after_notify: false,
+            popup: Popup::default(),
+            sound: true,
+            bar_starts: StartTool::Region,
+            bar_during_capture: true,
             hotkeys: Hotkeys::default(),
             old_bar: None,
             old_smart: None,
@@ -182,6 +316,12 @@ pub fn load() -> Config {
         cfg.after_editor = false;
         cfg.after_notify = true;
         cfg.after_copy = true;
+    }
+    if cfg.version < 5 {
+        // v5: Glimpse's own popup replaces the Windows notification.
+        cfg.after_notify = false;
+        cfg.popup = Popup::default();
+        cfg.sound = true;
     }
     if cfg.version < 3 {
         // v2 made PrintScreen open the bar; v3 allows several shortcuts per action.
