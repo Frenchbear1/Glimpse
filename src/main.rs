@@ -50,7 +50,10 @@ fn main() {
         Some("--home") => home::run(),
         Some("--daemon") => {
             #[cfg(windows)]
-            win::daemon::run();
+            {
+                ipc::stop_outdated_daemon();
+                win::daemon::run();
+            }
         }
         Some("--capture") => {
             let a = match args.get(2).map(|s| s.as_str()) {
@@ -75,9 +78,11 @@ fn main() {
         _ => {
             #[cfg(windows)]
             {
-                if ipc::daemon_running() {
+                if ipc::current_daemon_running() {
                     home::run();
                 } else {
+                    // Replace a tray service left running by an older Glimpse.exe.
+                    ipc::stop_outdated_daemon();
                     ipc::spawn_self(&["--home"]);
                     win::daemon::run();
                 }

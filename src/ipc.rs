@@ -1,6 +1,13 @@
 //! Talking to the tray daemon from the home/editor windows (simple posted window messages).
 
 pub const DAEMON_CLASS: &str = "GlimpseDaemonWnd";
+
+pub const BUILD: &str = env!("GLIMPSE_BUILD");
+
+/// Window title of the tray service; includes the build so an outdated one can be spotted.
+pub fn daemon_title() -> String {
+    format!("Glimpse service {BUILD}")
+}
 #[allow(dead_code)]
 pub const WM_APP_ACTION: u32 = 0x8000 + 10;
 #[allow(dead_code)]
@@ -93,6 +100,37 @@ mod imp {
         find().is_some()
     }
 
+    fn title_of(h: HWND) -> String {
+        let mut buf = [0u16; 128];
+        let n = unsafe { GetWindowTextW(h, &mut buf) }.max(0) as usize;
+        String::from_utf16_lossy(&buf[..n])
+    }
+
+    /// Is a tray service from *this* build running?
+    pub fn current_daemon_running() -> bool {
+        find().is_some_and(|h| title_of(h) == daemon_title())
+    }
+
+    /// If the tray service running is from an older (or different) Glimpse.exe, close it so
+    /// this one can take over. Otherwise settings, popup changes etc. go to old code.
+    pub fn stop_outdated_daemon() {
+        let Some(h) = find() else { return };
+        if title_of(h) == daemon_title() {
+            return;
+        }
+        unsafe {
+            let _ = PostMessageW(h, WM_APP_ACTION, WPARAM(Action::Quit as usize), LPARAM(0));
+        }
+        for _ in 0..60 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if find().is_none() {
+                break;
+            }
+        }
+        // let the old process release its single-instance lock
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+
     fn ensure() -> Option<HWND> {
         if let Some(h) = find() {
             return Some(h);
@@ -131,6 +169,7 @@ mod imp {
     }
 
     pub fn start_daemon() {
+        stop_outdated_daemon();
         let _ = ensure();
     }
 
@@ -173,6 +212,10 @@ mod imp {
     }
     pub fn reload() {}
     pub fn start_daemon() {}
+    pub fn current_daemon_running() -> bool {
+        false
+    }
+    pub fn stop_outdated_daemon() {}
     pub fn pause_hotkeys(_p: bool) {}
     pub fn hold_hotkeys(_release: bool) {}
 }

@@ -865,7 +865,8 @@ impl Home {
                             }
                         },
                     );
-                    row(ui, "Reset", "Restore every setting to its default.", |ui| {
+                    row(ui, "Version", &format!("Glimpse {} · build {}", env!("CARGO_PKG_VERSION"), ipc::BUILD), |_ui| {});
+                row(ui, "Reset", "Restore every setting to its default.", |ui| {
                         if ui.button("Reset to defaults").clicked() {
                             let last = self.cfg.last_region;
                             let pos = self.cfg.bar_pos;

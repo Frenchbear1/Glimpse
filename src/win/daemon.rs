@@ -308,10 +308,11 @@ pub fn run() {
             ..Default::default()
         };
         RegisterClassExW(&wc);
+        let title = wide(&ipc::daemon_title());
         let Ok(hwnd) = CreateWindowExW(
             WS_EX_TOOLWINDOW,
             PCWSTR(cls.as_ptr()),
-            w!("Glimpse"),
+            PCWSTR(title.as_ptr()),
             WS_OVERLAPPED,
             0,
             0,
@@ -334,6 +335,10 @@ pub fn run() {
         });
         add_tray(hwnd, icon);
         super::notify::register();
+        // Keep "start with Windows" pointing at this exe (it may have been moved/renamed).
+        if crate::platform::autostart_enabled() {
+            crate::platform::set_autostart(true);
+        }
         super::bar::init(hwnd);
         let cfg0 = config::load();
         super::keys::set_bindings(&cfg0);
