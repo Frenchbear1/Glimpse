@@ -262,6 +262,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_APP_RELOAD => {
             let cfg = config::load();
+            super::popup::apply_settings(&cfg.popup);
             super::keys::set_bindings(&cfg);
             register_backup(hwnd, &cfg);
             LRESULT(0)
@@ -467,8 +468,11 @@ fn run_action(hwnd: HWND, a: Action, delay_ms: u64) {
     match result {
         Ok(Some((img, region))) => {
             if let Some(r) = region {
+                // Re-read so settings changed meanwhile aren't overwritten.
+                let mut fresh = config::load();
+                fresh.last_region = Some(r);
+                config::save(&fresh);
                 cfg.last_region = Some(r);
-                config::save(&cfg);
             }
             deliver(img, &cfg);
         }

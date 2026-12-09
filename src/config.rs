@@ -170,6 +170,8 @@ pub struct Popup {
     /// Seconds on screen (0 = until closed). The timer pauses while the mouse is over it.
     pub seconds: u32,
     pub show_preview: bool,
+    /// "Copied to clipboard" line.
+    pub show_title: bool,
     pub show_info: bool,
     pub btn_edit: bool,
     pub btn_delete: bool,
@@ -184,6 +186,7 @@ impl Default for Popup {
             size: PopupSize::Medium,
             seconds: 6,
             show_preview: true,
+            show_title: true,
             show_info: true,
             btn_edit: true,
             btn_delete: true,

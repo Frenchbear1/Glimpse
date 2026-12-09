@@ -720,16 +720,23 @@ impl Home {
                                 }
                             },
                         );
-                        row(ui, "Show the preview", "A thumbnail of what you captured.", |ui| {
+                        row(ui, "Show the preview", "A thumbnail of what you captured. Clicking it opens the editor.", |ui| {
                             toggle(ui, &mut self.cfg.popup.show_preview);
                         });
-                        row(ui, "Show size and file name", "", |ui| {
+                        row(ui, "Show the title", "“Copied to clipboard”.", |ui| {
+                            toggle(ui, &mut self.cfg.popup.show_title);
+                        });
+                        row(ui, "Show size and file name", "e.g. 1920 × 1080 · Glimpse 2026-12-09 17-34-02.png", |ui| {
                             toggle(ui, &mut self.cfg.popup.show_info);
                         });
-                        row(ui, "Buttons", "Clicking the preview always opens the editor.", |ui| {
-                            ui.toggle_value(&mut self.cfg.popup.btn_folder, "Show in folder");
-                            ui.toggle_value(&mut self.cfg.popup.btn_delete, "Delete");
-                            ui.toggle_value(&mut self.cfg.popup.btn_edit, "Edit");
+                        row(ui, "Edit button", "", |ui| {
+                            toggle(ui, &mut self.cfg.popup.btn_edit);
+                        });
+                        row(ui, "Delete button", "Deletes the file (and clears the clipboard if it still holds it).", |ui| {
+                            toggle(ui, &mut self.cfg.popup.btn_delete);
+                        });
+                        row(ui, "Show in folder button", "Only when the capture was saved.", |ui| {
+                            toggle(ui, &mut self.cfg.popup.btn_folder);
                         });
                         row(ui, "Try it", "Shows the popup with these settings.", |ui| {
                             if theme::primary_button(ui, "Preview popup").clicked() {
@@ -1143,8 +1150,10 @@ impl Home {
         let j = serde_json::to_string(&self.cfg).unwrap_or_default();
         if j != self.saved_json {
             // Keep the last region the daemon may have written meanwhile.
+            // Fields the tray service writes (last region, bar position) come from disk.
             let disk = config::load();
             self.cfg.last_region = disk.last_region.or(self.cfg.last_region);
+            self.cfg.bar_pos = disk.bar_pos;
             config::save(&self.cfg);
             self.saved_json = serde_json::to_string(&self.cfg).unwrap_or_default();
             ipc::reload();

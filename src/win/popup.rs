@@ -35,9 +35,14 @@ struct State {
     scale: f32,
     cfg: PopupCfg,
     thumb: Option<RgbaImage>,
+    /// A small copy of the capture, to rebuild the preview if the size setting changes.
+    full: Option<RgbaImage>,
     title: String,
     info: Option<String>,
+    /// Buttons that make sense for this capture…
     buttons: Vec<Btn>,
+    /// …and the ones the settings currently allow.
+    visible_buttons: Vec<Btn>,
     ok: bool,
     file: Option<PathBuf>,
     saved: bool,
@@ -149,14 +154,17 @@ fn clear_clipboard_if_ours(seq: Option<u32>) {
 
 // ---------------------------------------------------------------- window
 
+/// The popup as it should look *right now*, applying the current settings to everything we
+/// know about the capture (so toggles in Settings take effect even on a popup that's showing).
 fn view(s: &State) -> View<'_> {
+    let c = &s.cfg;
     View {
         scale: s.scale,
-        width: s.cfg.size.width(),
-        preview: s.thumb.as_ref(),
-        title: &s.title,
-        info: s.info.as_deref(),
-        buttons: &s.buttons,
+        width: c.size.width(),
+        preview: s.thumb.as_ref().filter(|_| c.show_preview),
+        title: if c.show_title || !s.ok { &s.title } else { "" },
+        info: s.info.as_deref().filter(|_| c.show_info),
+        buttons: &s.visible_buttons,
         hover: s.hover,
         pressed: s.pressed,
         progress: (s.total_ms > 0.0 && s.phase != Phase::Out).then(|| s.remaining_ms / s.total_ms),
@@ -286,7 +294,9 @@ fn act_inner(s: &mut State, h: Hit) {
             s.title = "Screenshot deleted".into();
             s.info = None;
             s.buttons.clear();
+            s.visible_buttons.clear();
             s.thumb = None;
+            s.full = None;
             s.ok = false;
             s.hover = None;
             s.total_ms = 1400.0;
@@ -338,6 +348,50 @@ fn scale_at(r: crate::geom::Rect) -> f32 {
             1.0
         }
     }
+}
+
+fn filter_buttons(s: &mut State) {
+    let c = &s.cfg;
+    s.visible_buttons = s
+        .buttons
+        .iter()
+        .copied()
+        .filter(|b| match b {
+            Btn::Edit => c.btn_edit,
+            Btn::Delete => c.btn_delete,
+            Btn::Folder => c.btn_folder,
+        })
+        .collect();
+}
+
+/// Settings changed: restyle the popup if it's on screen.
+pub fn apply_settings(cfg: &PopupCfg) {
+    let Some(s) = st() else { return };
+    let size_changed = s.cfg.size != cfg.size;
+    s.cfg = cfg.clone();
+    filter_buttons(s);
+    if !unsafe { IsWindowVisible(s.hwnd).as_bool() } {
+        return;
+    }
+    if size_changed {
+        s.thumb = s.full.as_ref().map(|img| make_thumb(img, cfg, s.scale));
+    }
+    s.hover = None;
+    reposition(s);
+    present(s);
+}
+
+fn make_thumb(img: &RgbaImage, cfg: &PopupCfg, scale: f32) -> RgbaImage {
+    let (pw, ph) = popupui::preview_size(cfg.size.width(), scale, img.dimensions());
+    // Tall captures (scrolling pages): show the top of the page.
+    let (w, h) = img.dimensions();
+    let want_h = ((ph as f32 / pw as f32) * w as f32).round() as u32;
+    let src = if want_h < h {
+        image::imageops::crop_imm(img, 0, 0, w, want_h.max(1)).to_image()
+    } else {
+        img.clone()
+    };
+    image::imageops::thumbnail(&src, pw, ph)
 }
 
 /// Works out the final position from the configured corner (and the slide-in direction).
@@ -521,9 +575,11 @@ fn ensure_window() -> Option<&'static mut State> {
             scale: 1.0,
             cfg: PopupCfg::default(),
             thumb: None,
+            full: None,
             title: String::new(),
             info: None,
             buttons: vec![],
+            visible_buttons: vec![],
             ok: true,
             file: None,
             saved: false,
@@ -558,24 +614,22 @@ pub fn show(
     let wa = work_area_at_cursor();
     s.scale = scale_at(wa);
     s.cfg = cfg.clone();
-    s.thumb = cfg.show_preview.then(|| {
-        let (pw, ph) = popupui::preview_size(cfg.size.width(), s.scale, img.dimensions());
-        // Tall captures (scrolling pages): show the top of the page.
-        let (w, h) = img.dimensions();
-        let want_h = ((ph as f32 / pw as f32) * w as f32).round() as u32;
-        let src = if want_h < h {
-            image::imageops::crop_imm(img, 0, 0, w, want_h.max(1)).to_image()
-        } else {
-            img.clone()
-        };
-        image::imageops::thumbnail(&src, pw, ph)
-    });
+    // Keep a modest copy (top of the image, max ~900 px wide) for live re-styling.
+    let (iw, ih) = img.dimensions();
+    let cw = iw.min(900);
+    let small = image::imageops::thumbnail(
+        &image::imageops::crop_imm(img, 0, 0, iw, ih.min(iw)).to_image(),
+        cw,
+        ((ih.min(iw) as f32 / iw as f32) * cw as f32).max(1.0) as u32,
+    );
+    s.thumb = Some(make_thumb(img, cfg, s.scale));
+    s.full = Some(small);
     s.title = match (copied, saved) {
         (true, _) => "Copied to clipboard".into(),
         (false, true) => "Screenshot saved".into(),
         _ => "Screenshot taken".into(),
     };
-    s.info = cfg.show_info.then(|| {
+    s.info = Some({
         let (w, h) = img.dimensions();
         match (&file, saved) {
             (Some(f), true) => format!(
@@ -589,16 +643,13 @@ pub fn show(
     });
     s.buttons.clear();
     if file.is_some() {
-        if cfg.btn_edit {
-            s.buttons.push(Btn::Edit);
-        }
-        if cfg.btn_delete {
-            s.buttons.push(Btn::Delete);
-        }
-        if cfg.btn_folder && saved {
+        s.buttons.push(Btn::Edit);
+        s.buttons.push(Btn::Delete);
+        if saved {
             s.buttons.push(Btn::Folder);
         }
     }
+    filter_buttons(s);
     s.ok = true;
     s.file = file;
     s.saved = saved;
@@ -658,26 +709,16 @@ pub fn show_test(cfg: &crate::config::Config) {
     show(&img, None, false, true, None, &cfg.popup);
     if let Some(s) = st() {
         if let Some(p) = newest {
-            s.info = cfg.popup.show_info.then(|| {
-                format!(
-                    "Preview  ·  {}",
-                    p.file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_default()
-                )
-            });
+            s.info = Some(format!(
+                "Preview  ·  {}",
+                p.file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default()
+            ));
         }
-        // show the buttons as configured, but make them harmless
-        s.buttons.clear();
-        if cfg.popup.btn_edit {
-            s.buttons.push(Btn::Edit);
-        }
-        if cfg.popup.btn_delete {
-            s.buttons.push(Btn::Delete);
-        }
-        if cfg.popup.btn_folder {
-            s.buttons.push(Btn::Folder);
-        }
+        // All buttons (filtered by the settings), but harmless: there's no real file.
+        s.buttons = vec![Btn::Edit, Btn::Delete, Btn::Folder];
+        filter_buttons(s);
         reposition(s);
         present(s);
     }

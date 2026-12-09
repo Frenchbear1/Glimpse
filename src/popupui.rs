@@ -106,9 +106,14 @@ pub fn layout(v: &View) -> Layout {
         w: 24.0 * s,
         h: 24.0 * s,
     };
+    // The status row (check, title, ×) is always there so the popup can be closed.
     y += 22.0 * s;
-    let info_y = y;
-    if v.info.is_some() {
+    let info_y = if v.title.is_empty() {
+        title_y + 2.0 * s // title hidden: the file info takes its place
+    } else {
+        y
+    };
+    if v.info.is_some() && !v.title.is_empty() {
         y += 18.0 * s;
     }
     let mut buttons = Vec::new();
@@ -463,14 +468,20 @@ mod tests {
             ("a", Some(Hit::Btn(Btn::Edit)), true),
             ("b", Some(Hit::Preview), true),
             ("c", None, false),
+            ("d", None, true),
         ] {
+            let minimal = name == "d";
             let v = View {
                 scale: 1.25,
                 width: 340.0,
                 preview: preview.then_some(&thumb),
-                title: "Copied to clipboard",
+                title: if minimal { "" } else { "Copied to clipboard" },
                 info: Some("1600 × 900  ·  Glimpse 2026-12-09 12-48-03.png"),
-                buttons: &[Btn::Edit, Btn::Delete, Btn::Folder],
+                buttons: if minimal {
+                    &[]
+                } else {
+                    &[Btn::Edit, Btn::Delete, Btn::Folder]
+                },
                 hover,
                 pressed: None,
                 progress: Some(0.6),
