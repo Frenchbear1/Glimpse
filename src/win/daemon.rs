@@ -489,7 +489,7 @@ fn run_action(hwnd: HWND, a: Action, delay_ms: u64) {
 fn deliver(img: RgbaImage, cfg: &Config) {
     let img = Arc::new(img);
     if cfg.sound {
-        super::popup::play_shutter();
+        crate::platform::play_capture_sound(cfg.sound_file.as_deref());
     }
     // The clipboard comes first so it's ready the instant the capture closes.
     let mut clip_seq = None;

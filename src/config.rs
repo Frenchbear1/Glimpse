@@ -17,7 +17,7 @@ impl Format {
     }
 }
 
-pub const CONFIG_VERSION: u32 = 5;
+pub const CONFIG_VERSION: u32 = 6;
 
 fn zero() -> u32 {
     0
@@ -41,8 +41,10 @@ pub struct Config {
     pub after_notify: bool,
     /// Glimpse's own floating popup after a capture.
     pub popup: Popup,
-    /// Camera-shutter sound after a capture.
+    /// Play a sound after a capture (off by default).
     pub sound: bool,
+    /// Your own sound (copied into Glimpse's folder); None = the built-in click.
+    pub sound_file: Option<PathBuf>,
     /// What the capture-bar shortcut (Print Screen) starts.
     pub bar_starts: StartTool,
     /// Keep the capture bar on top while selecting, so you can switch tools.
@@ -274,7 +276,8 @@ impl Default for Config {
             after_editor: false,
             after_notify: false,
             popup: Popup::default(),
-            sound: true,
+            sound: false,
+            sound_file: None,
             bar_starts: StartTool::Region,
             bar_during_capture: true,
             hotkeys: Hotkeys::default(),
@@ -321,7 +324,10 @@ pub fn load() -> Config {
         // v5: Glimpse's own popup replaces the Windows notification.
         cfg.after_notify = false;
         cfg.popup = Popup::default();
-        cfg.sound = true;
+    }
+    if cfg.version < 6 {
+        // v6: silent by default; you can pick your own sound.
+        cfg.sound = false;
     }
     if cfg.version < 3 {
         // v2 made PrintScreen open the bar; v3 allows several shortcuts per action.

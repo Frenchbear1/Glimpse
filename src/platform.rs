@@ -244,3 +244,48 @@ pub fn live_mods() -> u32 {
     #[cfg(not(windows))]
     0
 }
+
+/// Plays the capture sound: the chosen file (wav / mp3 / wma…), or the built-in click.
+pub fn play_capture_sound(file: Option<&Path>) {
+    #[cfg(windows)]
+    {
+        match file.filter(|f| f.is_file()) {
+            Some(f) => unsafe {
+                use windows::core::PCWSTR;
+                use windows::Win32::Media::Multimedia::mciSendStringW;
+                let send = |cmd: String| {
+                    let w = crate::win::gdi::wide(&cmd);
+                    mciSendStringW(
+                        PCWSTR(w.as_ptr()),
+                        None,
+                        windows::Win32::Foundation::HWND::default(),
+                    )
+                };
+                let _ = send("close glimpse_snd".into());
+                let _ = send(format!(
+                    "open \"{}\" type mpegvideo alias glimpse_snd",
+                    f.display()
+                ));
+                let _ = send("play glimpse_snd from 0".into());
+            },
+            None => crate::win::popup::play_shutter(),
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = file;
+}
+
+pub fn pick_sound(dir: &Path) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        rfd::FileDialog::new()
+            .set_directory(dir)
+            .add_filter("Sounds", &["wav", "mp3", "wma", "m4a", "aac"])
+            .pick_file()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        None
+    }
+}

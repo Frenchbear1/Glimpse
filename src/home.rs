@@ -598,9 +598,50 @@ impl Home {
                             toggle(ui, &mut self.cfg.after_copy);
                         },
                     );
-                    row(ui, "Play a sound", "A quick camera-shutter click.", |ui| {
+                    row(ui, "Play a sound", "Off by default. Pick your own sound file, or use a simple click.", |ui| {
                         toggle(ui, &mut self.cfg.sound);
                     });
+                    if self.cfg.sound {
+                        let name = self
+                            .cfg
+                            .sound_file
+                            .as_ref()
+                            .and_then(|p| p.file_name())
+                            .map(|n| n.to_string_lossy().to_string());
+                        let help = match &name {
+                            Some(n) => format!("Using {n}"),
+                            None => "Using the built-in click".to_string(),
+                        };
+                        row(ui, "Sound", &help, |ui| {
+                            if ui.button("Test").clicked() {
+                                crate::platform::play_capture_sound(self.cfg.sound_file.as_deref());
+                            }
+                            if name.is_some() && ui.button("Use built-in").clicked() {
+                                self.cfg.sound_file = None;
+                            }
+                            if ui.button("Choose file…").clicked() {
+                                let start = dirs::audio_dir().unwrap_or_else(|| self.cfg.save_dir.clone());
+                                if let Some(src) = crate::platform::pick_sound(&start) {
+                                    // Keep a copy so it still works if the original moves.
+                                    let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("wav").to_ascii_lowercase();
+                                    let dir = config::app_dir();
+                                    // A new name each time: the tray service may still have the old one open.
+                                    if let Ok(rd) = std::fs::read_dir(&dir) {
+                                        for e in rd.flatten() {
+                                            if e.file_name().to_string_lossy().starts_with("capture-sound") {
+                                                let _ = std::fs::remove_file(e.path());
+                                            }
+                                        }
+                                    }
+                                    let dst = dir.join(format!("capture-sound-{}.{ext}", chrono::Local::now().timestamp_millis()));
+                                    if std::fs::copy(&src, &dst).is_ok() {
+                                        self.cfg.sound_file = Some(dst.clone());
+                                        crate::platform::play_capture_sound(Some(&dst));
+                                    }
+                                }
+                            }
+                        });
+                    }
                     row(
                         ui,
                         "Show the capture popup",

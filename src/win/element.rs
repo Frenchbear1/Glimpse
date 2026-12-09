@@ -5,9 +5,8 @@
 //! tens of milliseconds; the overlay stays smooth and just shows the newest answer.
 //!
 //! The overlay covers the screen, so asking "what's under this point" would find the overlay
-//! itself. Instead we start from the app window under the cursor (known from before the
-//! overlay appeared) and walk down its element tree, always into the smallest child that
-//! contains the point.
+//! itself. Instead we read the whole element tree of the app window under the cursor once
+//! (known from before the overlay appeared) and hit-test it ourselves.
 
 use crate::geom::Rect;
 use std::sync::{Arc, Condvar, Mutex};
@@ -96,11 +95,16 @@ fn worker(shared: Arc<(Mutex<Inner>, Condvar)>, notify: isize) {
             cache.AddProperty(UIA_BoundingRectanglePropertyId)?;
             cache.AddProperty(UIA_LocalizedControlTypePropertyId)?;
             cache.AddProperty(UIA_NamePropertyId)?;
-            let cond = uia.ControlViewCondition()?;
+            cache.AddProperty(UIA_IsOffscreenPropertyId)?;
+            // Every element, not just the "control view" (which hides most web page content).
+            let cond = uia.CreateTrueCondition()?;
             Ok((cache, cond))
         }
     };
     let Ok((cache, cond)) = setup() else { return };
+    // One snapshot of each app window's whole element tree per overlay session. The screen is
+    // frozen while selecting, so after the first read every hover answer is instant.
+    let mut snapshots: std::collections::HashMap<isize, Vec<Elem>> = Default::default();
     let (m, cv) = &*shared;
     loop {
         let req = {
@@ -120,12 +124,35 @@ fn worker(shared: Arc<(Mutex<Inner>, Condvar)>, notify: isize) {
             g.request.take().unwrap()
         };
         let (pt, hwnd) = req;
-        let chain = unsafe { chain_at(&uia, &cache, &cond, HWND(hwnd as *mut _), pt) };
+        let items = snapshots.entry(hwnd).or_insert_with(|| unsafe {
+            let h = HWND(hwnd as *mut _);
+            let t = Instant::now();
+            let mut v = snapshot(&uia, &cache, &cond, h);
+            if v.len() < 40 {
+                // Chromium/Electron build their accessibility tree only once something asks
+                // for it; give them a moment and read again.
+                std::thread::sleep(Duration::from_millis(400));
+                let again = snapshot(&uia, &cache, &cond, h);
+                if again.len() > v.len() {
+                    v = again;
+                }
+            }
+            crate::config::log(&format!(
+                "element: {} elements in {:?}",
+                v.len(),
+                t.elapsed()
+            ));
+            v
+        });
+        let chain = chain_for(items, pt);
         if let Ok(mut g) = m.lock() {
             if g.quit {
                 return;
             }
-            g.result = Some((pt, chain));
+            // Only answer the newest question.
+            if g.request.is_none() {
+                g.result = Some((pt, chain));
+            }
         }
         unsafe {
             let _ = PostMessageW(
@@ -139,76 +166,86 @@ fn worker(shared: Arc<(Mutex<Inner>, Condvar)>, notify: isize) {
 }
 
 unsafe fn describe(el: &IUIAutomationElement) -> (Option<Rect>, String) {
+    if el.CachedIsOffscreen().map(|b| b.as_bool()).unwrap_or(false) {
+        return (None, String::new());
+    }
     let rect = el.CachedBoundingRectangle().ok().and_then(|r| {
         let rc = Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top);
-        (!rc.is_empty()).then_some(rc)
+        (rc.w > 1 && rc.h > 1).then_some(rc)
     });
     let kind = el
         .CachedLocalizedControlType()
         .map(|b| b.to_string())
         .unwrap_or_default();
     let name = el.CachedName().map(|b| b.to_string()).unwrap_or_default();
-    let name: String = name.chars().take(28).collect();
-    let label = match (kind.is_empty(), name.trim().is_empty()) {
-        (false, false) => format!("{kind} “{}”", name.trim()),
+    let name: String = name.trim().chars().take(28).collect();
+    let label = match (kind.is_empty(), name.is_empty()) {
+        (false, false) => format!("{kind} “{name}”"),
         (false, true) => kind,
-        (true, false) => format!("“{}”", name.trim()),
+        (true, false) => format!("“{name}”"),
         _ => String::new(),
     };
     (rect, label)
 }
 
-unsafe fn chain_at(
+/// Every visible element in the window (one cross-process call for the whole tree).
+unsafe fn snapshot(
     uia: &IUIAutomation,
     cache: &IUIAutomationCacheRequest,
     cond: &IUIAutomationCondition,
     hwnd: HWND,
-    pt: (i32, i32),
 ) -> Vec<Elem> {
     let mut out = Vec::new();
     let Ok(root) = uia.ElementFromHandleBuildCache(hwnd, cache) else {
         return out;
     };
-    let (r, k) = describe(&root);
-    let Some(r) = r else { return out };
-    out.push(Elem {
-        rect: r,
-        kind: if k.is_empty() { "window".into() } else { k },
-    });
-    let started = Instant::now();
-    let mut cur = root;
-    let mut cur_area = r.w as i64 * r.h as i64;
-    for _ in 0..60 {
-        if started.elapsed() > Duration::from_millis(700) {
-            break;
-        }
-        let Ok(kids) = cur.FindAllBuildCache(TreeScope_Children, cond, cache) else {
-            break;
-        };
-        let n = kids.Length().unwrap_or(0);
-        let mut best: Option<(IUIAutomationElement, Rect, String, i64)> = None;
-        for i in 0..n.min(4000) {
-            let Ok(el) = kids.GetElement(i) else { continue };
-            let (Some(rc), kind) = describe(&el) else {
+    let win = describe(&root).0;
+    if let Ok(all) = root.FindAllBuildCache(TreeScope_Subtree, cond, cache) {
+        let n = all.Length().unwrap_or(0).min(60_000);
+        out.reserve(n as usize);
+        for i in 0..n {
+            let Ok(el) = all.GetElement(i) else { continue };
+            let (Some(mut r), kind) = describe(&el) else {
                 continue;
             };
-            if !rc.contains(pt.0, pt.1) {
-                continue;
+            if let Some(w) = win {
+                match r.intersect(&w) {
+                    Some(c) => r = c,
+                    None => continue,
+                }
             }
-            let area = rc.w as i64 * rc.h as i64;
-            if best.as_ref().is_none_or(|b| area < b.3) {
-                best = Some((el, rc, kind, area));
+            out.push(Elem { rect: r, kind });
+        }
+    }
+    if out.is_empty() {
+        if let Some(w) = win {
+            out.push(Elem {
+                rect: w,
+                kind: "window".into(),
+            });
+        }
+    }
+    out
+}
+
+/// All elements under the point, biggest (the window) first, smallest (innermost) last.
+fn chain_for(items: &[Elem], pt: (i32, i32)) -> Vec<Elem> {
+    let mut hits: Vec<&Elem> = items
+        .iter()
+        .filter(|e| e.rect.contains(pt.0, pt.1))
+        .collect();
+    hits.sort_by_key(|e| std::cmp::Reverse(e.rect.w as i64 * e.rect.h as i64));
+    let mut out: Vec<Elem> = Vec::new();
+    for e in hits {
+        match out.last_mut() {
+            // Same box as the previous level (wrappers): keep one, prefer a descriptive label.
+            Some(last) if last.rect == e.rect => {
+                if last.kind.is_empty() || (!e.kind.is_empty() && e.kind.contains('“')) {
+                    last.kind = e.kind.clone();
+                }
             }
+            _ => out.push(e.clone()),
         }
-        let Some((el, rc, kind, area)) = best else {
-            break;
-        };
-        // Skip wrappers that are exactly the same size as their parent.
-        if area < cur_area || out.last().map(|e| e.rect) != Some(rc) {
-            out.push(Elem { rect: rc, kind });
-        }
-        cur = el;
-        cur_area = area;
     }
     out
 }

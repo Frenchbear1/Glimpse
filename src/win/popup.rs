@@ -69,7 +69,7 @@ fn st() -> Option<&'static mut State> {
 
 static SHUTTER: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
 
-/// A short synthetic camera-shutter "click-clack" as an in-memory WAV.
+/// A short, soft synthetic click (used when sound is on but no file was chosen).
 fn shutter_wav() -> &'static [u8] {
     SHUTTER.get_or_init(|| {
         let rate = 22050u32;
@@ -93,7 +93,7 @@ fn shutter_wav() -> &'static [u8] {
             };
             let e = env(0.0, 0.006, 1.0) + env(0.055, 0.012, 0.8);
             lp += (noise - lp) * 0.45; // soften the hiss
-            let v = (lp * e * 0.75).clamp(-1.0, 1.0);
+            let v = (lp * e * 0.35).clamp(-1.0, 1.0);
             *s = (v * i16::MAX as f32) as i16;
         }
         let data_len = (samples.len() * 2) as u32;
@@ -652,7 +652,7 @@ pub fn show_test(cfg: &crate::config::Config) {
             })
         });
     if cfg.sound {
-        play_shutter();
+        crate::platform::play_capture_sound(cfg.sound_file.as_deref());
     }
     // Preview only: no file means Delete can't remove anything real.
     show(&img, None, false, true, None, &cfg.popup);
