@@ -10,6 +10,8 @@ pub enum Btn {
     Edit,
     Delete,
     Folder,
+    /// Full-width "Add to clipboard with previous" button.
+    Stack,
 }
 
 impl Btn {
@@ -18,6 +20,7 @@ impl Btn {
             Btn::Edit => "Edit",
             Btn::Delete => "Delete",
             Btn::Folder => "Show in folder",
+            Btn::Stack => "",
         }
     }
 }
@@ -38,6 +41,10 @@ pub struct View<'a> {
     pub title: &'a str,
     pub info: Option<&'a str>,
     pub buttons: &'a [Btn],
+    /// Text of the full-width "add to clipboard" button (None = hidden).
+    pub stack_label: Option<&'a str>,
+    /// The stack button already did its job (shown as done, not clickable-looking).
+    pub stack_done: bool,
     pub hover: Option<Hit>,
     pub pressed: Option<Hit>,
     /// Remaining time (1 → 0); None hides the bar.
@@ -117,6 +124,19 @@ pub fn layout(v: &View) -> Layout {
         y += 18.0 * s;
     }
     let mut buttons = Vec::new();
+    if v.stack_label.is_some() {
+        y += 8.0 * s;
+        buttons.push((
+            Btn::Stack,
+            R {
+                x: m + pad,
+                y,
+                w: w - pad * 2.0,
+                h: 32.0 * s,
+            },
+        ));
+        y += 32.0 * s;
+    }
     if !v.buttons.is_empty() {
         y += 8.0 * s;
         let gap = 8.0 * s;
@@ -314,6 +334,9 @@ pub fn render(v: &View) -> (Vec<u8>, i32, i32) {
         let hov = v.hover == Some(Hit::Btn(*b));
         let pressed = v.pressed == Some(Hit::Btn(*b)) && hov;
         let col = match (b, hov, pressed) {
+            (Btn::Stack, _, _) if v.stack_done => [34, 92, 58, 255],
+            (Btn::Stack, true, false) => [79, 140, 255, 255],
+            (Btn::Stack, false, _) => [45, 72, 125, 255],
             (_, true, true) => [70, 100, 170, 255],
             (Btn::Delete, true, _) => [190, 62, 62, 255],
             (Btn::Edit, true, _) => [79, 140, 255, 255],
@@ -434,11 +457,16 @@ pub fn render(v: &View) -> (Vec<u8>, i32, i32) {
     }
     for (b, r) in &l.buttons {
         let size = 12.5 * s;
-        let (tw, th) = measure_text(&v.fonts.regular, b.label(), size);
+        let text = if *b == Btn::Stack {
+            v.stack_label.unwrap_or("")
+        } else {
+            b.label()
+        };
+        let (tw, th) = measure_text(&v.fonts.regular, text, size);
         draw_text(
             &mut img,
             &v.fonts.regular,
-            b.label(),
+            text,
             r.x + (r.w - tw) / 2.0,
             r.y + (r.h - th) / 2.0,
             size,
@@ -477,6 +505,8 @@ mod tests {
                 preview: preview.then_some(&thumb),
                 title: if minimal { "" } else { "Copied to clipboard" },
                 info: Some("1600 × 900  ·  Glimpse 2026-12-09 12-48-03.png"),
+                stack_label: (!minimal).then_some("Add to clipboard with previous (3)"),
+                stack_done: false,
                 buttons: if minimal {
                     &[]
                 } else {

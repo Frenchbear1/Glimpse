@@ -46,6 +46,12 @@ struct State {
     ok: bool,
     file: Option<PathBuf>,
     saved: bool,
+    /// Earlier captures still on the clipboard (for "Add to clipboard with previous").
+    stack_base: Vec<PathBuf>,
+    stacked: bool,
+    stack_text: String,
+    /// Settings preview: buttons are shown but do nothing.
+    preview: bool,
     clip_seq: Option<u32>,
     hover: Option<Hit>,
     pressed: Option<Hit>,
@@ -165,6 +171,10 @@ fn view(s: &State) -> View<'_> {
         title: if c.show_title || !s.ok { &s.title } else { "" },
         info: s.info.as_deref().filter(|_| c.show_info),
         buttons: &s.visible_buttons,
+        stack_label: (c.btn_stack
+            && (s.preview || (s.file.is_some() && (s.stacked || !s.stack_base.is_empty()))))
+        .then_some(s.stack_text.as_str()),
+        stack_done: s.stacked,
         hover: s.hover,
         pressed: s.pressed,
         progress: (s.total_ms > 0.0 && s.phase != Phase::Out).then(|| s.remaining_ms / s.total_ms),
@@ -210,7 +220,7 @@ fn present(s: &mut State) {
                 SourceConstantAlpha: (s.alpha.clamp(0.0, 1.0) * 255.0) as u8,
                 AlphaFormat: 1,
             };
-            let _ = UpdateLayeredWindow(
+            let r = UpdateLayeredWindow(
                 s.hwnd,
                 screen,
                 Some(&pos),
@@ -221,6 +231,9 @@ fn present(s: &mut State) {
                 Some(&blend),
                 ULW_ALPHA,
             );
+            if let Err(e) = r {
+                crate::config::log(&format!("popup: UpdateLayeredWindow failed: {e}"));
+            }
             SelectObject(mem, old);
             let _ = DeleteObject(bmp);
         }
@@ -269,6 +282,13 @@ fn act(s: &mut State, h: Hit) {
 }
 
 fn act_inner(s: &mut State, h: Hit) {
+    if s.preview {
+        // Preview from Settings: nothing real to edit, delete or copy.
+        if h == Hit::Close {
+            start_out(s);
+        }
+        return;
+    }
     match h {
         Hit::Close => start_out(s),
         Hit::Preview | Hit::Btn(Btn::Edit) => {
@@ -289,6 +309,7 @@ fn act_inner(s: &mut State, h: Hit) {
                 if wait_for_file(&f) {
                     let _ = std::fs::remove_file(&f);
                 }
+                super::clipstack::forget(&f);
             }
             clear_clipboard_if_ours(s.clip_seq);
             s.title = "Screenshot deleted".into();
@@ -301,6 +322,35 @@ fn act_inner(s: &mut State, h: Hit) {
             s.hover = None;
             s.total_ms = 1400.0;
             s.remaining_ms = 1400.0;
+            reposition(s);
+            present(s);
+        }
+        Hit::Btn(Btn::Stack) => {
+            if s.stacked {
+                return;
+            }
+            let Some(f) = s.file.clone() else { return };
+            if !wait_for_file(&f) {
+                return;
+            }
+            let mut files = s.stack_base.clone();
+            for p in &files {
+                wait_for_file(p);
+            }
+            files.push(f);
+            match super::clipstack::set_files(&files) {
+                Ok(n) => {
+                    s.stacked = true;
+                    s.stack_text = format!("✓  {n} screenshots on the clipboard");
+                    s.title = format!("{n} screenshots ready to paste");
+                    // give a moment longer to read it
+                    s.remaining_ms = s.remaining_ms.max(2500.0);
+                }
+                Err(e) => {
+                    s.stack_text = format!("Couldn't combine: {e}");
+                }
+            }
+            s.hover = None;
             reposition(s);
             present(s);
         }
@@ -360,6 +410,7 @@ fn filter_buttons(s: &mut State) {
             Btn::Edit => c.btn_edit,
             Btn::Delete => c.btn_delete,
             Btn::Folder => c.btn_folder,
+            Btn::Stack => false,
         })
         .collect();
 }
@@ -583,6 +634,10 @@ fn ensure_window() -> Option<&'static mut State> {
             ok: true,
             file: None,
             saved: false,
+            stack_base: Vec::new(),
+            stacked: false,
+            stack_text: String::new(),
+            preview: false,
             clip_seq: None,
             hover: None,
             pressed: None,
@@ -608,9 +663,22 @@ pub fn show(
     saved: bool,
     copied: bool,
     clip_seq: Option<u32>,
+    stack_base: Vec<PathBuf>,
     cfg: &PopupCfg,
 ) {
-    let Some(s) = ensure_window() else { return };
+    let Some(s) = ensure_window() else {
+        crate::config::log("popup: could not create the popup window");
+        return;
+    };
+    crate::config::log(&format!(
+        "popup: build {} settings {:?}",
+        crate::ipc::BUILD,
+        cfg
+    ));
+    s.stacked = false;
+    s.preview = false;
+    s.stack_text = format!("Add to clipboard with previous ({})", stack_base.len() + 1);
+    s.stack_base = stack_base;
     let wa = work_area_at_cursor();
     s.scale = scale_at(wa);
     s.cfg = cfg.clone();
@@ -706,7 +774,7 @@ pub fn show_test(cfg: &crate::config::Config) {
         crate::platform::play_capture_sound(cfg.sound_file.as_deref());
     }
     // Preview only: no file means Delete can't remove anything real.
-    show(&img, None, false, true, None, &cfg.popup);
+    show(&img, None, false, true, None, Vec::new(), &cfg.popup);
     if let Some(s) = st() {
         if let Some(p) = newest {
             s.info = Some(format!(
@@ -718,6 +786,8 @@ pub fn show_test(cfg: &crate::config::Config) {
         }
         // All buttons (filtered by the settings), but harmless: there's no real file.
         s.buttons = vec![Btn::Edit, Btn::Delete, Btn::Folder];
+        s.preview = true;
+        s.stack_text = "Add to clipboard with previous (2)".into();
         filter_buttons(s);
         reposition(s);
         present(s);

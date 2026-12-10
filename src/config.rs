@@ -176,6 +176,8 @@ pub struct Popup {
     pub btn_edit: bool,
     pub btn_delete: bool,
     pub btn_folder: bool,
+    /// "Add to clipboard with previous" – paste several captures with one Ctrl+V.
+    pub btn_stack: bool,
 }
 
 impl Default for Popup {
@@ -191,6 +193,7 @@ impl Default for Popup {
             btn_edit: true,
             btn_delete: true,
             btn_folder: true,
+            btn_stack: true,
         }
     }
 }
@@ -397,5 +400,22 @@ pub fn log(msg: &str) {
             chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
             std::process::id()
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn popup_settings_round_trip() {
+        let mut c = Config::default();
+        c.popup.show_info = false;
+        c.popup.btn_edit = false;
+        c.popup.corner = Corner::TopLeft;
+        c.popup.seconds = 0;
+        let j = serde_json::to_string_pretty(&c).unwrap();
+        let back: Config = serde_json::from_str(&j).unwrap();
+        assert_eq!(back.popup, c.popup);
+        assert_eq!(back.version, CONFIG_VERSION);
     }
 }

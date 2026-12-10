@@ -1,5 +1,6 @@
 pub mod bar;
 pub mod capture;
+pub mod clipstack;
 pub mod daemon;
 pub mod element;
 pub mod gdi;

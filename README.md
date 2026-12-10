@@ -22,6 +22,8 @@ Press **PrintScreen** (or your own hotkey) and your **favourite tool** starts ri
 - **Element**: hover any button, panel, image or list item in any app (via UI Automation); scroll the wheel to pick a bigger or smaller part; click to capture.
 
 After a capture the image is on your clipboard (optionally with a sound — your own file or a soft click, off by default), and Glimpse's own popup slides in with a preview and **Edit / Delete / Show in folder**. Its position, size, time on screen and contents are all set in Settings.
+
+**Paste many screenshots at once:** click **Add to clipboard with previous** on the popup and this capture joins the ones already on the clipboard. Keep doing it on each new capture to build a stack. One Ctrl+V then pastes them all: as separate files in Discord, Slack, Teams, email and Explorer, as separate pictures in Word/Outlook, or as one combined image in apps that take a single picture.
 You can drag the bar by any empty spot and it remembers where you left it. It stays on top of every window until you press Esc, click ×, press the hotkey again or start a capture.
 Keys 1–5 pick a mode, `D` cycles the delay and `Enter` starts a normal selection. The gear opens the full window with recent captures and settings.
 

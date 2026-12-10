@@ -500,19 +500,9 @@ fn deliver(img: RgbaImage, cfg: &Config) {
     if cfg.sound {
         crate::platform::play_capture_sound(cfg.sound_file.as_deref());
     }
-    // The clipboard comes first so it's ready the instant the capture closes.
-    let mut clip_seq = None;
-    if cfg.after_copy {
-        match crate::export::copy_to_clipboard(&img) {
-            Ok(()) => clip_seq = Some(super::popup::clipboard_seq()),
-            Err(e) => {
-                Hud::new().flash(&format!("⚠  Couldn't copy: {e}"), monitor_at_cursor(), 1800)
-            }
-        }
-    }
     let popup = cfg.popup.enabled && !cfg.after_editor;
     let notify = cfg.after_notify && !cfg.after_editor;
-    // A file is needed for saving and for the popup's Edit / Delete / Folder buttons.
+    // A file is needed for saving and for the popup's buttons (edit, delete, stacking).
     let file: Option<std::path::PathBuf> = if cfg.after_save {
         Some(crate::export::next_path(cfg))
     } else if popup || notify {
@@ -525,6 +515,21 @@ fn deliver(img: RgbaImage, cfg: &Config) {
     } else {
         None
     };
+    // Earlier captures still on the clipboard (before this one replaces them).
+    let stack_base = super::clipstack::current_stack();
+    // The clipboard comes first so it's ready the instant the capture closes.
+    let mut clip_seq = None;
+    if cfg.after_copy {
+        match crate::export::copy_to_clipboard(&img) {
+            Ok(()) => {
+                super::clipstack::note_single(file.clone());
+                clip_seq = Some(super::popup::clipboard_seq());
+            }
+            Err(e) => {
+                Hud::new().flash(&format!("⚠  Couldn't copy: {e}"), monitor_at_cursor(), 1800)
+            }
+        }
+    }
     if cfg.after_editor {
         let tmp = crate::rawimg::temp_path();
         if crate::rawimg::write_raw(&tmp, &img).is_ok() {
@@ -544,6 +549,7 @@ fn deliver(img: RgbaImage, cfg: &Config) {
             cfg.after_save,
             cfg.after_copy,
             clip_seq,
+            stack_base,
             &cfg.popup,
         );
     } else if !notify && !cfg.after_editor {

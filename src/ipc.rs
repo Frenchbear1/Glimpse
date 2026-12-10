@@ -106,6 +106,33 @@ mod imp {
         String::from_utf16_lossy(&buf[..n])
     }
 
+    /// Build id of the running tray service ("old" for builds before ids existed).
+    pub fn daemon_build() -> Option<String> {
+        let t = title_of(find()?);
+        Some(
+            t.strip_prefix("Glimpse service ")
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "old".into()),
+        )
+    }
+
+    /// Closes whatever tray service is running and starts this build's.
+    pub fn restart_daemon() {
+        if let Some(h) = find() {
+            unsafe {
+                let _ = PostMessageW(h, WM_APP_ACTION, WPARAM(Action::Quit as usize), LPARAM(0));
+            }
+            for _ in 0..60 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                if find().is_none() {
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+        let _ = ensure();
+    }
+
     /// Is a tray service from *this* build running?
     pub fn current_daemon_running() -> bool {
         find().is_some_and(|h| title_of(h) == daemon_title())
@@ -216,6 +243,10 @@ mod imp {
         false
     }
     pub fn stop_outdated_daemon() {}
+    pub fn daemon_build() -> Option<String> {
+        None
+    }
+    pub fn restart_daemon() {}
     pub fn pause_hotkeys(_p: bool) {}
     pub fn hold_hotkeys(_release: bool) {}
 }

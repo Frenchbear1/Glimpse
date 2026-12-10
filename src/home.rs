@@ -41,6 +41,8 @@ pub struct Home {
     taken: std::collections::HashMap<String, bool>,
     taken_checked: Instant,
     daemon_ok: bool,
+    /// Build of the running tray service (to spot an old one left running).
+    daemon_build: Option<String>,
     autostart: bool,
     delay: u32,
     thumbs: Vec<Thumb>,
@@ -61,6 +63,7 @@ impl Home {
             taken: Default::default(),
             taken_checked: Instant::now(),
             daemon_ok: ipc::daemon_running(),
+            daemon_build: ipc::daemon_build(),
             autostart: crate::platform::autostart_enabled(),
             delay: 0,
             thumbs: vec![],
@@ -159,11 +162,23 @@ impl Home {
                 );
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self.daemon_ok {
+                let outdated = self.daemon_ok && self.daemon_build.as_deref() != Some(ipc::BUILD);
+                if outdated {
+                    if theme::primary_button(ui, "Restart it").clicked() {
+                        ipc::restart_daemon();
+                        self.daemon_ok = ipc::daemon_running();
+                        self.daemon_build = ipc::daemon_build();
+                    }
+                    ui.label(
+                        RichText::new("⚠  An older Glimpse is running in the tray")
+                            .color(theme::WARN),
+                    );
+                } else if self.daemon_ok {
                     ui.label(RichText::new("●  Running in the tray").color(GOOD));
                 } else if ui.button("Start tray service").clicked() {
                     ipc::start_daemon();
                     self.daemon_ok = ipc::daemon_running();
+                    self.daemon_build = ipc::daemon_build();
                 }
             });
         });
@@ -735,6 +750,14 @@ impl Home {
                         row(ui, "Delete button", "Deletes the file (and clears the clipboard if it still holds it).", |ui| {
                             toggle(ui, &mut self.cfg.popup.btn_delete);
                         });
+                        row(
+                            ui,
+                            "Add-to-clipboard button",
+                            "Puts this capture on the clipboard together with the previous ones, so one Ctrl+V pastes them all. Keep clicking it on each new capture to build a stack.",
+                            |ui| {
+                                toggle(ui, &mut self.cfg.popup.btn_stack);
+                            },
+                        );
                         row(ui, "Show in folder button", "Only when the capture was saved.", |ui| {
                             toggle(ui, &mut self.cfg.popup.btn_folder);
                         });
@@ -848,10 +871,10 @@ impl Home {
                     row(
                         ui,
                         "Tray service",
-                        if self.daemon_ok {
-                            "Running."
-                        } else {
-                            "Not running — shortcuts won't work."
+                        &match (&self.daemon_build, self.daemon_ok) {
+                            (Some(b), true) if b == ipc::BUILD => format!("Running (build {b})."),
+                            (Some(b), true) => format!("Running an OLDER build ({b}) — click Restart."),
+                            _ => "Not running — shortcuts won't work.".to_string(),
                         },
                         |ui| {
                             if self.daemon_ok {
@@ -859,9 +882,15 @@ impl Home {
                                     ipc::send(Action::Quit, 0);
                                     self.daemon_ok = false;
                                 }
+                                if ui.button("Restart").clicked() {
+                                    ipc::restart_daemon();
+                                    self.daemon_ok = ipc::daemon_running();
+                                    self.daemon_build = ipc::daemon_build();
+                                }
                             } else if theme::primary_button(ui, "Start").clicked() {
                                 ipc::start_daemon();
                                 self.daemon_ok = ipc::daemon_running();
+                                self.daemon_build = ipc::daemon_build();
                             }
                         },
                     );
@@ -1430,6 +1459,7 @@ impl eframe::App for Home {
                 self.taken_checked = Instant::now();
             }
             self.daemon_ok = ipc::daemon_running();
+            self.daemon_build = ipc::daemon_build();
             self.status_checked = Instant::now();
             // pick up the last region saved by the daemon
             let disk = config::load();
