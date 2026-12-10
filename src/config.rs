@@ -316,10 +316,23 @@ fn config_path() -> PathBuf {
 }
 
 pub fn load() -> Config {
-    let mut cfg: Config = std::fs::read_to_string(config_path())
+    let cfg: Config = std::fs::read_to_string(config_path())
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
+    let (cfg, changed) = migrate(cfg);
+    if changed {
+        save(&cfg);
+    }
+    cfg
+}
+
+/// Upgrades settings written by an older Glimpse, exactly once: the version is
+/// always bumped afterwards, so later loads keep the user's choices.
+fn migrate(mut cfg: Config) -> (Config, bool) {
+    if cfg.version >= CONFIG_VERSION {
+        return (cfg, false);
+    }
     if cfg.version < 4 {
         // v4: captures go straight to the clipboard with a notification instead of the editor.
         cfg.after_editor = false;
@@ -367,10 +380,9 @@ pub fn load() -> Config {
         hk.smart
             .retain(|s| !hk.bar.iter().any(|b| b.eq_ignore_ascii_case(s)));
         cfg.hotkeys = hk;
-        cfg.version = CONFIG_VERSION;
-        save(&cfg);
     }
-    cfg
+    cfg.version = CONFIG_VERSION;
+    (cfg, true)
 }
 
 pub fn save(cfg: &Config) {
@@ -417,5 +429,29 @@ mod tests {
         let back: Config = serde_json::from_str(&j).unwrap();
         assert_eq!(back.popup, c.popup);
         assert_eq!(back.version, CONFIG_VERSION);
+    }
+
+    #[test]
+    fn older_settings_migrate_once_then_stick() {
+        // A file saved by an older build (version 4) with the popup customised.
+        let mut old = Config::default();
+        old.version = 4;
+        old.popup.show_title = false;
+        let (cfg, changed) = migrate(old);
+        assert!(changed);
+        assert_eq!(cfg.version, CONFIG_VERSION);
+        // The user now changes popup settings; they must survive the next load.
+        let mut cfg = cfg;
+        cfg.popup.show_title = false;
+        cfg.popup.btn_delete = false;
+        cfg.popup.corner = Corner::TopLeft;
+        cfg.sound = true;
+        let json = serde_json::to_string(&cfg).unwrap();
+        let (again, changed) = migrate(serde_json::from_str(&json).unwrap());
+        assert!(!changed);
+        assert!(!again.popup.show_title);
+        assert!(!again.popup.btn_delete);
+        assert_eq!(again.popup.corner, Corner::TopLeft);
+        assert!(again.sound);
     }
 }
